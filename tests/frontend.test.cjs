@@ -2,9 +2,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const context = {window: {}, document: {addEventListener() {}}};
+const context = {window: {}, document: {addEventListener() {}}, requestAnimationFrame() {return 1;},cancelAnimationFrame() {}};
 vm.createContext(context);
 vm.runInContext(fs.readFileSync('frontend/assets/js/chat-ui.js', 'utf8'), context);
+vm.runInContext(fs.readFileSync('frontend/assets/js/smooth-stream.js', 'utf8'), context);
 const markdown = context.window.WorkspaceChat.markdown;
 vm.runInContext(fs.readFileSync('frontend/assets/js/timeline-ui.js', 'utf8'), context);
 const project = context.window.WorkspaceChat.project;
@@ -52,4 +53,32 @@ test('updated artifact uses its latest activity position without duplication', (
     [{id:'f',name:'page.html',created_at:'2026-12-14T01:00:01Z'}],'completed');
   assert.equal(items.length,2);
   assert.equal(items[1].type,'file');
+});
+
+function pacedStream() {
+  let clock=0, nextId=0;
+  const frames=new Map(), outputs=[];
+  const stream=context.window.createSmoothStream({onText:t=>outputs.push(t),now:()=>clock,
+    request:fn=>{frames.set(++nextId,fn);return nextId;},cancel:id=>frames.delete(id),instant:()=>false});
+  return {stream,outputs,advance(ms=16){clock+=ms;const work=[...frames.values()];frames.clear();work.forEach(fn=>fn(clock));},
+    drain(){for(let i=0;i<200 && frames.size;i++)this.advance();assert.equal(frames.size,0);}};
+}
+test('large network bursts reveal progressively and preserve Unicode', () => {
+  const p=pacedStream(), text='平滑输出🙂'.repeat(40);
+  p.stream.append(text);p.advance();
+  assert.ok(p.outputs[0].length>0 && p.outputs[0].length<text.length);
+  p.drain();assert.equal(p.outputs.at(-1),text);
+  assert.ok(p.outputs.every(s=>!/[\uD800-\uDBFF]$/.test(s)));
+});
+test('finish waits for visible text and reset cancels old output', () => {
+  const p=pacedStream();let finished=false;
+  p.stream.append('这段文字必须先完整显示，再宣布完成。');
+  p.stream.finish(()=>finished=true);assert.equal(finished,false);
+  p.drain();assert.equal(finished,true);
+  p.stream.append('旧会话的尾部');p.stream.reset();const count=p.outputs.length;
+  p.advance();assert.equal(p.outputs.length,count);
+});
+test('authoritative final content catches up without dropping queued characters', () => {
+  const p=pacedStream();p.stream.append('你好');p.advance();
+  p.stream.replace('你好，完整答案。');p.drain();assert.equal(p.outputs.at(-1),'你好，完整答案。');
 });

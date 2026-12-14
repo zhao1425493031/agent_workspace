@@ -8,6 +8,21 @@
   const stamp = t => { const n = Date.parse(normalized(t)); return Number.isFinite(n) ? n : 0; };
   const time = t => t ? new Date(normalized(t)).toLocaleTimeString("zh-CN", {hour:"2-digit", minute:"2-digit",timeZone:"Asia/Tokyo"}) : "";
   let data = {}, messages = [], events = new Map(), partial = "", partialAt = "", cache = "", lastState = "", draftFrame = null;
+  let streamOpen = false, streamBlocked = false, pumping = false, eventQueue = [], heldUpdate = null;
+  let received = new Set();
+  const smooth = window.createSmoothStream({
+    instant: () => document.visibilityState === "hidden" || (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches),
+    onText(text) {
+      partial = text;
+      const box = document.getElementById("chat-messages");
+      if (!box) return;
+      const surface = box.querySelector(".live-response .message-surface");
+      if (!surface) { render(); return; }
+      const bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 100;
+      surface.textContent = text;
+      if (bottom) box.scrollTop = box.scrollHeight;
+    }
+  });
 
   function project(msgs, evs, files, status) {
     const nodes = msgs.map((m, i) => ({...m, type:"message", key:"m-" + m.id, order:i, at:stamp(m.created_at)}));
@@ -71,7 +86,7 @@
       }
     }
     flush();
-    if (partial) html += `<article data-node-key="stream-live" class="thread-node message-node from-assistant live-response"><span class="thread-dot assistant-dot working">✳</span><div class="message-head"><strong>Workspace</strong><span>正在回答</span></div><div class="message-surface markdown">${markdown(partial)}</div></article>`;
+    if (partial) html += `<article data-node-key="stream-live" class="thread-node message-node from-assistant live-response"><span class="thread-dot assistant-dot working">✳</span><div class="message-head"><strong>Workspace</strong><span>正在回答</span></div><div class="message-surface markdown stream-text">${esc(partial)}</div></article>`;
     if (!terminal(data.status) && !partial) html += `<div class="thread-node thread-working"><span class="thread-dot assistant-dot working">✳</span><div class="thinking-dots"><i></i><i></i><i></i></div><span>${data.status === "waiting_approval" ? "等待你确认后继续" : "正在处理你的消息"}</span></div>`;
     if (data.error_message) html += `<div class="thread-node"><span class="thread-dot error-dot">!</span><div class="thread-error"><strong>这一步暂时没有完成</strong><p>${esc(data.error_message)}</p><small>对话已保留。你可以补充要求，或点击上方重试。</small></div></div>`;
     if (terminal(data.status)) html += `<div class="thread-end"><span>${data.status === "completed" ? "✓ 本轮已完成，可以继续追问" : "本轮已结束，可以继续对话"}</span></div>`;
@@ -87,6 +102,40 @@
     document.getElementById("jump-latest")?.classList.toggle("hidden", bottom);
   }
   function schedule() { if (draftFrame) return; draftFrame = requestAnimationFrame(() => { draftFrame = null; render(); }); }
+  function resetStream() { smooth.reset(); streamOpen=false;streamBlocked=false;eventQueue=[];heldUpdate=null; }
+  function applyUpdate(next) {
+    data = {...data, ...next};
+    if (next.messages?.length) messages = next.messages;
+    else if (next.result && !messages.some(m => m.role === "assistant" && m.content === next.result)) messages.push({id:"result-"+Date.now(),role:"assistant",content:next.result,created_at:next.finished_at || new Date().toISOString()});
+    if (messages.some(m=>m.role === "assistant" && m.content === partial) || next.status === "completed") partial="";
+    render();
+  }
+  function pumpEvents() {
+    if (pumping || streamBlocked) return;
+    pumping=true;
+    try {
+      while (eventQueue.length && !streamBlocked) {
+        const e=eventQueue.shift();
+        if (e.payload?.child) { events.set(e.seq,e); continue; }
+        if (e.event_type === "response_start") {
+          smooth.reset();partial="";partialAt=e.created_at;streamOpen=true;events.set(e.seq,e);schedule();
+        } else if (e.event_type === "response_delta") {
+          events.set(e.seq,e);streamOpen=true;smooth.append(e.content || "");
+        } else if (e.event_type === "response_end") {
+          streamBlocked=true;
+          smooth.replace(e.content || smooth.value() || partial);
+          smooth.finish(() => {
+            events.set(e.seq,e);streamOpen=false;streamBlocked=false;
+            if (e.payload?.has_tools) partial="";
+            render();pumpEvents();
+          });
+        } else { events.set(e.seq,e);schedule(); }
+      }
+    } finally { pumping=false; }
+    if (!streamOpen && !streamBlocked && !eventQueue.length && heldUpdate) {
+      const next=heldUpdate;heldUpdate=null;applyUpdate(next);
+    }
+  }
   function restorePartial() {
     partial = "";
     const evs = [...events.values()].filter(e => !e.payload?.child);
@@ -99,11 +148,22 @@
   }
   window.WorkspaceChat = {
     markdown, project,
-    reset(next) { data = {...next}; events = new Map((next.events || []).map(e => [e.seq, e])); messages = next.messages?.length ? next.messages : [{id:"legacy-user",role:"user",content:next.name + (next.description ? "\n\n"+next.description : ""),created_at:next.created_at}, ...(next.result ? [{id:"legacy-answer",role:"assistant",content:next.result,created_at:next.finished_at || next.updated_at}] : [])]; restorePartial(); cache=""; render(); },
-    update(next) { data = {...data, ...next}; if (next.messages?.length) messages = next.messages; else if (next.result && !messages.some(m => m.role === "assistant" && m.content === next.result)) messages.push({id:"result-"+Date.now(),role:"assistant",content:next.result,created_at:next.finished_at || new Date().toISOString()}); if (messages.some(m=>m.role === "assistant" && m.content === partial) || next.status === "completed") partial=""; render(); },
-    event(e) { if (events.has(e.seq)) return; events.set(e.seq,e); if (!e.payload?.child) { if(e.event_type === "response_start") { partial=""; partialAt=e.created_at; } if(e.event_type === "response_delta") partial += e.content || ""; if(e.event_type === "response_end") partial=e.payload?.has_tools ? "" : e.content || partial; } schedule(); },
+    reset(next) { resetStream();data = {...next}; events = new Map((next.events || []).map(e => [e.seq, e]));received=new Set(events.keys()); messages = next.messages?.length ? next.messages : [{id:"legacy-user",role:"user",content:next.name + (next.description ? "\n\n"+next.description : ""),created_at:next.created_at}, ...(next.result ? [{id:"legacy-answer",role:"assistant",content:next.result,created_at:next.finished_at || next.updated_at}] : [])]; restorePartial();if(partial){smooth.replace(partial);smooth.flush();streamOpen=!terminal(next.status);}cache=""; render(); },
+    update(next) {
+      if (["cancelled","failed","timed_out"].includes(next.status)) {resetStream();applyUpdate(next);return;}
+      if (streamOpen || streamBlocked || eventQueue.length) {
+        heldUpdate={...heldUpdate,...next};
+        if(next.status === "completed" && streamOpen && !streamBlocked) {
+          const answer=next.result || [...(next.messages || [])].reverse().find(m=>m.role === "assistant")?.content;
+          eventQueue.push({seq:"ui-completion",event_type:"response_end",content:answer || smooth.value(),payload:{has_tools:false}});pumpEvents();
+        }
+        return;
+      }
+      applyUpdate(next);
+    },
+    event(e) { if (received.has(e.seq)) return;received.add(e.seq);eventQueue.push(e);pumpEvents(); },
     state(text) { if (lastState === text) return; lastState=text; const el=document.getElementById("chat-state"); if(el) el.textContent=text; },
-    clear() { data={}; messages=[];events.clear();partial="";cache="";document.getElementById("chat-messages").innerHTML=""; },
+    clear() { resetStream();received.clear();data={}; messages=[];events.clear();partial="";cache="";document.getElementById("chat-messages").innerHTML=""; },
     latest() { const box=document.getElementById("chat-messages"); box.scrollTo({top:box.scrollHeight, behavior:"smooth"}); }
   };
   document.addEventListener("click", async e => {
