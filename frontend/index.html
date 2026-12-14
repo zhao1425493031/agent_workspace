@@ -16,7 +16,7 @@
         <div class="brand-mark">AW</div>
         <div>
           <b>Agent Workspace</b>
-          <small>LIVE RUNTIME</small>
+          <small>MULTI-AGENT RUNTIME</small>
         </div>
       </div>
       <nav class="rail-nav">
@@ -28,7 +28,7 @@
       <div class="rail-foot">
         <span class="pulse"></span>
         <span id="connection-state">连接中…</span>
-        <small>v2.0.0</small>
+        <small>v2.2.0</small>
       </div>
     </aside>
 
@@ -38,6 +38,7 @@
           <h2>任务</h2>
           <button class="ghost" id="refresh-tasks">刷新</button>
         </div>
+        <div id="runtime-banner" class="runtime-banner" hidden></div>
         <div class="composer">
           <input id="goal-name" maxlength="120" placeholder="目标标题，例如：调研 FastAPI Agent 最佳实践">
           <textarea id="goal-desc" rows="3" placeholder="补充说明（可选）…"></textarea>
@@ -47,37 +48,53 @@
           </div>
         </div>
         <div id="task-rail" class="task-rail"></div>
+        <div class="panel compact-stats">
+          <h3>队列</h3>
+          <div id="run-stats" class="kv"></div>
+        </div>
       </div>
 
       <div class="col timeline-col">
         <div class="col-head">
           <div>
             <p class="eyebrow" id="active-meta">选择或启动一个任务</p>
-            <h2 id="active-title">执行时间线</h2>
+            <h2 id="active-title">执行过程</h2>
           </div>
           <div class="head-actions">
             <button class="ghost danger" id="stop-btn" hidden>停止</button>
             <button class="ghost" id="retry-btn" hidden>重试</button>
           </div>
         </div>
-        <div id="timeline" class="timeline">
-          <div class="empty">从左侧启动任务，这里会实时显示思考、工具调用与结果。</div>
+        <div id="lane-legend" class="lane-legend" hidden></div>
+        <div id="timeline" class="timeline-board">
+          <div class="empty">从左侧启动任务，纵向时间轴展示思考、交接与工具调用。</div>
         </div>
         <div id="approval-banner" class="approval-banner" hidden></div>
       </div>
 
-      <div class="col side-col">
-        <div class="panel">
-          <h3>产物</h3>
-          <div id="artifact-list" class="side-list"><div class="empty">暂无产物</div></div>
+      <div class="col delivery-col">
+        <div class="col-head">
+          <div>
+            <p class="eyebrow">交付</p>
+            <h2>产物工作台</h2>
+          </div>
+          <div class="delivery-tabs" role="tablist">
+            <button class="tab active" data-tab="artifacts" type="button">产物</button>
+            <button class="tab" data-tab="result" type="button">结果</button>
+          </div>
         </div>
-        <div class="panel">
-          <h3>结果</h3>
-          <pre id="final-result" class="result-box">等待 Agent…</pre>
+        <div id="tab-artifacts" class="delivery-pane">
+          <div id="artifact-list" class="artifact-rail"><div class="empty">暂无产物</div></div>
+          <div class="preview-shell">
+            <div class="preview-bar">
+              <span id="preview-name">预览</span>
+              <a id="preview-download" class="ghost tiny" hidden href="#" target="_blank">下载</a>
+            </div>
+            <pre id="artifact-preview" class="preview-body">运行完成后，交付文件会出现在这里。</pre>
+          </div>
         </div>
-        <div class="panel">
-          <h3>状态</h3>
-          <div id="run-stats" class="kv"></div>
+        <div id="tab-result" class="delivery-pane hidden">
+          <pre id="final-result" class="preview-body">等待 Agent…</pre>
         </div>
       </div>
     </section>
@@ -102,7 +119,7 @@
         <div class="panel">
           <h3>运行信息</h3>
           <div id="settings-info" class="kv"></div>
-          <p class="hint">`EXECUTOR_MODE=demo|llm|auto`、`AUTO_APPROVE_WRITE_TOOLS`、`SECRET_KEY` 在 `.env` 中配置。</p>
+          <p class="hint">默认 `EXECUTOR_MODE=auto` 会真实调用模型；`demo` 仅固定编排演示。密钥与审批开关在 `.env`。</p>
         </div>
         <div class="panel grow">
           <div class="col-head"><h3>模型配置</h3><button class="primary" id="new-model-btn">添加模型</button></div>
@@ -135,7 +152,7 @@
       <label>简介</label><input id="agent-desc">
       <label>系统提示词</label><textarea id="agent-prompt" rows="5"></textarea>
       <label>绑定模型</label><select id="agent-model"><option value="">默认模型</option></select>
-      <label>工具白名单（逗号分隔，空=全部启用工具）</label><input id="agent-tools" placeholder="web_search,fetch_url,write_file">
+      <label>工具白名单（逗号分隔，空=全部启用工具）</label><input id="agent-tools" placeholder="handoff_to_agent,web_search,write_file">
       <label class="check"><input id="agent-enabled" type="checkbox" checked> 启用</label>
       <div class="dialog-actions"><button class="ghost" value="cancel">取消</button><button class="primary" id="save-agent" value="default">保存</button></div>
     </form>

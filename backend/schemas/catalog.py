@@ -123,3 +123,5 @@ class SettingsRead(BaseModel):
     task_max_attempts: int
     agent_max_steps: int = 12
     auto_approve_write_tools: bool = False
+    has_model: bool = False
+    model_count: int = 0

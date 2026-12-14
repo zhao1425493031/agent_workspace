@@ -3,14 +3,20 @@ const statusText = {
   pending: "等待中", queued: "排队中", running: "运行中", waiting_approval: "待审批",
   cancelling: "取消中", cancelled: "已取消", completed: "已完成", failed: "失败", timed_out: "超时"
 };
+const LANE_COLORS = ["#3de0c3", "#67a6ff", "#f0b45a", "#c084fc", "#fb7185", "#34d399", "#60a5fa"];
 
 let tasks = [];
 let agents = [];
 let models = [];
 let tools = [];
+let runtimeSettings = null;
 let activeTaskId = null;
 let eventSource = null;
+let timelineEvents = [];
 let renderedSeq = new Set();
+let selectedSeq = null;
+let laneColorMap = {};
+let activeArtifactId = null;
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) => ({
@@ -49,8 +55,9 @@ function switchView(view) {
 
 function fillAgentSelect() {
   const enabled = agents.filter((a) => a.enabled);
+  const preferred = enabled.find((a) => a.name === "Orchestrator") || enabled[0];
   $("goal-agent").innerHTML = enabled.map((a) =>
-    `<option value="${escapeHtml(a.name)}">${escapeHtml(a.name)}</option>`
+    `<option value="${escapeHtml(a.name)}" ${preferred && a.name === preferred.name ? "selected" : ""}>${escapeHtml(a.name)}</option>`
   ).join("");
 }
 
@@ -58,6 +65,34 @@ function fillModelSelect(selected) {
   $("agent-model").innerHTML = '<option value="">默认模型</option>' + models.map((m) =>
     `<option value="${escapeHtml(m.id)}" ${selected === m.id ? "selected" : ""}>${escapeHtml(m.name)}</option>`
   ).join("");
+}
+
+function eventAgent(event) {
+  const p = event.payload || {};
+  return p.agent || p.lane || p.from_agent || p.to_agent || "Runtime";
+}
+
+function ensureLaneColor(agent) {
+  if (!laneColorMap[agent]) {
+    const idx = Object.keys(laneColorMap).length % LANE_COLORS.length;
+    laneColorMap[agent] = LANE_COLORS[idx];
+  }
+  return laneColorMap[agent];
+}
+
+function renderLaneLegend() {
+  const agentsInPlay = [...new Set(timelineEvents.map(eventAgent))];
+  const legend = $("lane-legend");
+  if (!agentsInPlay.length) {
+    legend.hidden = true;
+    legend.innerHTML = "";
+    return;
+  }
+  legend.hidden = false;
+  legend.innerHTML = agentsInPlay.map((name) => {
+    const color = ensureLaneColor(name);
+    return `<span class="lane-chip"><i style="background:${color}"></i>${escapeHtml(name)}</span>`;
+  }).join("");
 }
 
 function renderTaskRail() {
@@ -85,35 +120,147 @@ function renderStats(stats) {
     <div><span>失败</span><b>${stats.failed || 0}</b></div>`;
 }
 
-function eventCard(event) {
-  const type = event.event_type || "status";
-  return `
-    <article class="event-card ${escapeHtml(type)}" data-seq="${event.seq}">
-      <div class="meta"><span class="tag">${escapeHtml(type.toUpperCase())}</span><span>${formatTime(event.created_at)}</span></div>
-      <b>${escapeHtml(event.title || type)}</b>
-      ${event.content ? `<pre>${escapeHtml(event.content)}</pre>` : ""}
-    </article>`;
+function renderTimeline() {
+  const box = $("timeline");
+  renderLaneLegend();
+  if (!timelineEvents.length) {
+    box.innerHTML = '<div class="empty">等待事件…</div>';
+    return;
+  }
+  const nodes = timelineEvents.map((event) => {
+    const type = event.event_type || "status";
+    const agent = eventAgent(event);
+    const color = ensureLaneColor(agent);
+    const selected = selectedSeq === event.seq ? "selected" : "";
+    const payload = event.payload || {};
+    let subtitle = "";
+    if (type === "handoff") {
+      subtitle = `${payload.from_agent || agent} → ${payload.to_agent || "?"}`;
+    }
+    return `
+      <div class="t-node" style="--node-color:${color}" data-seq="${event.seq}">
+        <article class="t-card ${escapeHtml(type)} ${selected}" style="--node-color:${color}">
+          <div class="meta"><span class="tag">${escapeHtml(type.toUpperCase())}</span><span>${formatTime(event.created_at)}</span></div>
+          <span class="agent-tag">${escapeHtml(agent)}</span>
+          <b>${escapeHtml(event.title || type)}</b>
+          ${subtitle ? `<small style="color:var(--muted)">${escapeHtml(subtitle)}</small>` : ""}
+          ${event.content ? `<pre>${escapeHtml(event.content.slice(0, 500))}</pre>` : ""}
+        </article>
+      </div>`;
+  }).join("");
+
+  box.innerHTML = `
+    <div class="timeline-track">
+      <div class="timeline-axis"></div>
+      <div class="timeline-nodes">${nodes}</div>
+    </div>`;
+
+  box.querySelectorAll("[data-seq]").forEach((node) => {
+    node.addEventListener("click", () => {
+      selectedSeq = Number(node.dataset.seq);
+      const ev = timelineEvents.find((e) => e.seq === selectedSeq);
+      if (ev?.content) $("final-result").textContent = ev.content;
+      renderTimeline();
+      const el = box.querySelector(`[data-seq="${selectedSeq}"]`);
+      el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  });
+
+  const last = box.querySelector(".t-node:last-child");
+  last?.scrollIntoView({ behavior: "smooth", block: "end" });
 }
 
 function appendEvents(events) {
-  const box = $("timeline");
-  if (box.querySelector(".empty")) box.innerHTML = "";
+  let changed = false;
   for (const event of events) {
     if (renderedSeq.has(event.seq)) continue;
     renderedSeq.add(event.seq);
-    box.insertAdjacentHTML("beforeend", eventCard(event));
+    timelineEvents.push(event);
+    changed = true;
   }
-  box.scrollTop = box.scrollHeight;
+  if (changed) {
+    timelineEvents.sort((a, b) => a.seq - b.seq);
+    renderTimeline();
+  }
+}
+
+async function previewArtifact(id, name) {
+  activeArtifactId = id;
+  $("preview-name").textContent = name || "预览";
+  const dl = $("preview-download");
+  dl.hidden = false;
+  dl.href = `/api/tasks/artifacts/${encodeURIComponent(id)}/download`;
+  $("artifact-preview").textContent = "加载中…";
+  document.querySelectorAll(".artifact-chip").forEach((chip) => {
+    chip.classList.toggle("active", chip.dataset.artifact === id);
+  });
+  try {
+    const resp = await fetch(`/api/tasks/artifacts/${encodeURIComponent(id)}/download`);
+    const text = await resp.text();
+    $("artifact-preview").textContent = text.slice(0, 20000) || "(空文件)";
+  } catch (err) {
+    $("artifact-preview").textContent = "预览失败：" + err.message;
+  }
 }
 
 function renderArtifacts(artifacts) {
+  const list = $("artifact-list");
   if (!artifacts?.length) {
-    $("artifact-list").innerHTML = '<div class="empty">暂无产物</div>';
+    list.innerHTML = '<div class="empty">暂无产物</div>';
+    $("preview-name").textContent = "预览";
+    $("preview-download").hidden = true;
+    if (!$("artifact-preview").dataset.locked) {
+      $("artifact-preview").textContent = "运行完成后，交付文件会出现在这里。";
+    }
     return;
   }
-  $("artifact-list").innerHTML = artifacts.map((a) =>
-    `<a href="/api/tasks/artifacts/${encodeURIComponent(a.id)}/download" target="_blank">${escapeHtml(a.name)} · ${a.size_bytes}B</a>`
-  ).join("");
+  // Deduplicate by name (keep latest)
+  const byName = new Map();
+  for (const a of artifacts) byName.set(a.name, a);
+  const unique = [...byName.values()];
+  list.innerHTML = unique.map((a) => `
+    <button class="artifact-chip ${a.id === activeArtifactId ? "active" : ""}" type="button"
+      data-artifact="${escapeHtml(a.id)}" data-name="${escapeHtml(a.name)}">
+      <span>${escapeHtml(a.name)} · ${a.size_bytes}B</span>
+      <a class="dl" href="/api/tasks/artifacts/${encodeURIComponent(a.id)}/download" target="_blank" onclick="event.stopPropagation()">下载</a>
+    </button>`).join("");
+  list.querySelectorAll("[data-artifact]").forEach((btn) => {
+    btn.addEventListener("click", () => previewArtifact(btn.dataset.artifact, btn.dataset.name));
+  });
+  const prefer = unique.find((a) => a.id === activeArtifactId) || unique[unique.length - 1];
+  if (prefer) previewArtifact(prefer.id, prefer.name);
+}
+
+function switchDeliveryTab(tab) {
+  document.querySelectorAll(".delivery-tabs .tab").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.tab === tab);
+  });
+  $("tab-artifacts").classList.toggle("hidden", tab !== "artifacts");
+  $("tab-result").classList.toggle("hidden", tab !== "result");
+}
+
+function renderRuntimeBanner() {
+  const banner = $("runtime-banner");
+  if (!runtimeSettings) {
+    banner.hidden = true;
+    return;
+  }
+  const mode = runtimeSettings.executor_mode;
+  if (mode === "demo") {
+    banner.hidden = false;
+    banner.className = "runtime-banner warn";
+    banner.textContent = "当前为演示模式（EXECUTOR_MODE=demo）：编排写死，不调用 LLM。企业运行请改为 auto/llm 并配置模型。";
+    return;
+  }
+  if (!runtimeSettings.has_model) {
+    banner.hidden = false;
+    banner.className = "runtime-banner error";
+    banner.textContent = "尚未配置模型：请到「设置」添加 OpenAI 兼容模型后再启动；否则任务会失败。临时演示可设 EXECUTOR_MODE=demo。";
+    return;
+  }
+  banner.hidden = false;
+  banner.className = "runtime-banner info";
+  banner.textContent = `运行模式 ${mode.toUpperCase()} · 已启用 ${runtimeSettings.model_count} 个模型 · 将真实调用 LLM`;
 }
 
 function renderApproval(approvals) {
@@ -154,14 +301,26 @@ function closeStream() {
 async function openTask(taskId) {
   activeTaskId = taskId;
   renderedSeq = new Set();
+  timelineEvents = [];
+  laneColorMap = {};
+  selectedSeq = null;
   $("timeline").innerHTML = '<div class="empty">加载时间线…</div>';
+  activeArtifactId = null;
+  $("artifact-preview").textContent = "运行完成后，交付文件会出现在这里。";
+  $("preview-download").hidden = true;
+  switchDeliveryTab("artifacts");
   renderTaskRail();
   closeStream();
 
   const detail = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
   $("active-title").textContent = detail.name;
   $("active-meta").textContent = `${detail.agent} · ${statusText[detail.status] || detail.status}`;
-  $("final-result").textContent = detail.result || detail.error_message || "执行中…";
+  if (detail.error_message) {
+    $("final-result").textContent = detail.error_message;
+    switchDeliveryTab("result");
+  } else {
+    $("final-result").textContent = detail.result || "执行中…";
+  }
   appendEvents(detail.events || []);
   renderArtifacts(detail.artifacts || []);
   renderApproval(detail.approvals || []);
@@ -177,8 +336,12 @@ async function openTask(taskId) {
   eventSource.addEventListener("status", (msg) => {
     const data = JSON.parse(msg.data);
     $("active-meta").textContent = `${detail.agent} · ${statusText[data.status] || data.status}`;
-    if (data.result) $("final-result").textContent = data.result;
-    if (data.error_message && !data.result) $("final-result").textContent = data.error_message;
+    if (data.error_message && !data.result) {
+      $("final-result").textContent = data.error_message;
+      if (["failed", "timed_out"].includes(data.status)) switchDeliveryTab("result");
+    } else if (data.result) {
+      $("final-result").textContent = data.result;
+    }
     renderArtifacts(data.artifacts || []);
     renderApproval(data.approvals || []);
     updateActionButtons(data.status);
@@ -296,11 +459,16 @@ function renderModels() {
 
 async function loadSettingsInfo() {
   const settings = await api("/api/settings");
+  runtimeSettings = settings;
+  renderRuntimeBanner();
   $("settings-info").innerHTML = `
     <div><span>版本</span><b>${escapeHtml(settings.app_version)}</b></div>
+    <div><span>环境</span><b>${escapeHtml(settings.app_env)}</b></div>
     <div><span>数据库</span><b>${escapeHtml(settings.db_dialect)}</b></div>
     <div><span>执行模式</span><b>${escapeHtml(settings.executor_mode)}</b></div>
-    <div><span>超时</span><b>${settings.task_timeout_sec}s</b></div>`;
+    <div><span>模型</span><b>${settings.has_model ? settings.model_count + " 个已启用" : "未配置"}</b></div>
+    <div><span>超时</span><b>${settings.task_timeout_sec}s</b></div>
+    <div><span>最大步数</span><b>${settings.agent_max_steps}</b></div>`;
 }
 
 function openModelDialog(model) {
@@ -340,9 +508,18 @@ function openToolDialog(tool) {
   $("tool-dialog").showModal();
 }
 
+document.querySelectorAll(".delivery-tabs .tab").forEach((btn) => {
+  btn.addEventListener("click", () => switchDeliveryTab(btn.dataset.tab));
+});
+
 $("launch-btn").addEventListener("click", async () => {
   const name = $("goal-name").value.trim();
   if (!name) return alert("请填写目标标题");
+  if (runtimeSettings && runtimeSettings.executor_mode !== "demo" && !runtimeSettings.has_model) {
+    if (!confirm("尚未配置模型，任务很可能失败。仍要启动？\n可先到「设置」添加模型，或把 EXECUTOR_MODE 设为 demo。")) {
+      return;
+    }
+  }
   try {
     const task = await api("/api/tasks", {
       method: "POST",
@@ -356,6 +533,7 @@ $("launch-btn").addEventListener("click", async () => {
     $("goal-desc").value = "";
     await loadTasks();
     await openTask(task.id);
+    switchDeliveryTab("artifacts");
   } catch (error) {
     alert(error.message);
   }
@@ -455,6 +633,7 @@ $("tool-form").addEventListener("submit", async (event) => {
 
 (async function boot() {
   try {
+    await loadSettingsInfo();
     await loadCatalog();
     await loadTasks();
     setInterval(() => loadTasks().catch(() => {}), 4000);

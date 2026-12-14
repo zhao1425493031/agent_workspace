@@ -87,6 +87,25 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "required": ["path", "content"],
         },
     },
+    {
+        "name": "handoff_to_agent",
+        "description": "把当前任务交接给另一个 Agent 继续执行（多 Agent 编排）。",
+        "risk_level": "read",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "agent_name": {
+                    "type": "string",
+                    "description": "目标 Agent 名称，如 Research Agent / Developer Agent",
+                },
+                "brief": {
+                    "type": "string",
+                    "description": "交接说明：已完成什么、接下来要做什么",
+                },
+            },
+            "required": ["agent_name", "brief"],
+        },
+    },
 ]
 
 
@@ -223,8 +242,10 @@ async def _write_file(task_id: str, args: dict[str, Any]) -> str:
     path = _safe_path(rel)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
-    # Also register as downloadable artifact under data/artifacts
-    await save_artifact(task_id, Path(rel).name, content, "text/plain")
+    # Register as downloadable delivery artifact (upsert by filename)
+    from backend.runtime.artifacts import guess_content_type
+
+    await save_artifact(task_id, Path(rel).name, content, guess_content_type(rel))
     return f"已写入沙箱文件：{path.relative_to(_sandbox_root())}（{len(content)} chars）"
 
 

@@ -18,12 +18,32 @@ settings = get_settings()
 worker = TaskWorker()
 
 
+def _assert_production_safe(current) -> None:
+    if current.app_env != "production":
+        return
+    weak = {"", "dev-change-me-agent-workspace-secret", "change-me", "secret"}
+    if current.secret_key.strip().lower() in weak or len(current.secret_key) < 24:
+        raise RuntimeError(
+            "APP_ENV=production 需要设置足够强的 SECRET_KEY（至少 24 字符，勿用开发默认值）"
+        )
+    if current.reload:
+        raise RuntimeError("APP_ENV=production 时请将 RELOAD=false")
+    if current.cors_origins.strip() == "*":
+        print(
+            "[agent-workspace] warn: production CORS_ORIGINS=* 仅适合本机；对外请改为具体来源",
+            flush=True,
+        )
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     get_settings.cache_clear()
     current = get_settings()
+    _assert_production_safe(current)
     print(
-        f"[agent-workspace] mode={current.executor_mode} dialect={current.db_dialect} version={current.app_version}",
+        f"[agent-workspace] v{current.app_version} env={current.app_env} "
+        f"mode={current.executor_mode} dialect={current.db_dialect} "
+        f"http://{current.host}:{current.port}",
         flush=True,
     )
     await init_db(current)

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.deps import get_db
 from backend.core.config import get_settings
+from backend.models.agent import ModelConfig
 from backend.schemas.catalog import (
     AgentCreate,
     AgentRead,
@@ -23,8 +25,14 @@ router = APIRouter(tags=["catalog"])
 
 
 @router.get("/api/settings", response_model=SettingsRead)
-async def get_settings_api() -> SettingsRead:
+async def get_settings_api(session: AsyncSession = Depends(get_db)) -> SettingsRead:
     settings = get_settings()
+    model_count = int(
+        await session.scalar(
+            select(func.count()).select_from(ModelConfig).where(ModelConfig.enabled.is_(True))
+        )
+        or 0
+    )
     return SettingsRead(
         app_version=settings.app_version,
         app_env=settings.app_env,
@@ -34,6 +42,8 @@ async def get_settings_api() -> SettingsRead:
         task_max_attempts=settings.task_max_attempts,
         agent_max_steps=settings.agent_max_steps,
         auto_approve_write_tools=settings.auto_approve_write_tools,
+        has_model=model_count > 0,
+        model_count=model_count,
     )
 
 

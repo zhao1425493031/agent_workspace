@@ -35,14 +35,14 @@ class Settings(BaseSettings):
         return init_settings, dotenv_settings, env_settings, file_secret_settings
 
     app_name: str = "Agent Workspace"
-    app_version: str = "2.0.0"
+    app_version: str = "2.2.0"
     app_env: Literal["development", "production"] = "development"
     debug: bool = False
     secret_key: str = "dev-change-me-agent-workspace-secret"
 
     host: str = "127.0.0.1"
-    port: int = 8000
-    reload: bool = True
+    port: int = 8020
+    reload: bool = False
 
     # sqlite | mysql | postgresql — overridable by DATABASE_URL scheme
     db_dialect: Dialect = "sqlite"
@@ -66,7 +66,7 @@ class Settings(BaseSettings):
     worker_heartbeat_sec: int = 20
     task_timeout_sec: int = 300
     task_max_attempts: int = 3
-    executor_mode: Literal["demo", "llm", "auto"] = "demo"
+    executor_mode: Literal["demo", "llm", "auto"] = "auto"
     llm_timeout_sec: float = 120.0
     agent_max_steps: int = 12
     approval_timeout_sec: int = 180

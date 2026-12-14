@@ -138,18 +138,24 @@ class TaskWorker:
                     await repo.add_log(task_id, "超时后自动重新入队。", "warn")
         except Exception as exc:
             logger.exception("Task %s failed", task_id)
+            msg = str(exc)
+            # Config / auth style errors should not burn retries
+            no_retry = any(
+                key in msg
+                for key in ("未配置可用模型", "未配置可用模型。", "EXECUTOR_MODE=auto 需要", "API Key")
+            )
             async with session_scope() as session:
                 repo = TaskRepository(session)
                 await repo.update_fields(
                     task_id,
                     status="failed",
-                    error_message=str(exc),
+                    error_message=msg,
                     finished_at=datetime.now(timezone.utc),
                     lease_owner=None,
                     lease_expires_at=None,
                 )
                 await repo.add_log(task_id, f"任务失败：{exc}", "error")
-                if attempt < max_attempts:
+                if attempt < max_attempts and not no_retry:
                     await repo.update_fields(task_id, status="pending", finished_at=None)
                     await repo.add_log(task_id, "失败后自动重新入队。", "warn")
         finally:
