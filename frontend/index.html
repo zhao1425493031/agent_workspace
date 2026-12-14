@@ -9,7 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/assets/css/app.css?v=3.2.11">
   <link rel="stylesheet" href="/assets/css/workspace.css?v=3.2.11">
-  <link rel="stylesheet" href="/assets/css/timeline.css?v=3.2.11">
+  <link rel="stylesheet" href="/assets/css/timeline.css?v=3.2.16">
 </head>
 <body>
   <div id="login-layer" class="login-layer hidden" inert>
@@ -79,13 +79,6 @@
             </div>
           </div>
         </nav>
-        <div class="topbar-end">
-          <span class="topbar-status" id="topbar-connection" hidden></span>
-          <div class="topbar-user">
-            <span id="topbar-user-label">未登录</span>
-            <button class="ghost tiny" id="topbar-settings" type="button">设置</button>
-          </div>
-        </div>
       </header>
       <div class="main-views">
 
@@ -222,6 +215,7 @@
               <button class="ghost" id="toggle-files" type="button" aria-expanded="false">文件与结果</button>
               <button class="ghost danger" id="stop-btn" type="button" hidden>停止</button>
               <button class="ghost" id="retry-btn" type="button" hidden>重试</button>
+              <button class="ghost danger" id="delete-conversation-btn" type="button">删除</button>
             </div>
           </div>
 
@@ -552,10 +546,10 @@
 
   <script src="/assets/js/chat-ui.js?v=3.2.11"></script>
   <script src="/assets/js/smooth-stream.js?v=3.2.11"></script>
-  <script src="/assets/js/timeline-ui.js?v=3.2.11"></script>
+  <script src="/assets/js/timeline-ui.js?v=3.2.16"></script>
   <script src="/assets/js/modules/auth.js?v=3.2.11"></script>
   <script src="/assets/js/modules/paged-list.js?v=3.2.12"></script>
   <script src="/assets/js/modules/settings-view.js?v=3.2.11"></script>
-  <script src="/assets/js/app.js?v=3.2.12"></script>
+  <script src="/assets/js/app.js?v=3.2.14"></script>
 </body>
 </html>

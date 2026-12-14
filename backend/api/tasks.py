@@ -189,6 +189,21 @@ async def rerun_task(
     return await TaskService(session).rerun_task(task_id, actor=actor_from_request(request))
 
 
+@router.delete("/{task_id}", status_code=204)
+async def delete_task(
+    task_id: str, request: Request, session: AsyncSession = Depends(get_db)
+) -> None:
+    actor = actor_from_request(request)
+    await TaskService(session).delete_task(task_id, actor=actor)
+    await write_audit(
+        action="task.delete",
+        actor=actor.user_id or actor.actor or actor.role,
+        role=actor.role,
+        resource=f"task:{task_id}",
+        detail="deleted conversation",
+    )
+
+
 @router.get("/{task_id}/events")
 async def list_events(
     task_id: str,

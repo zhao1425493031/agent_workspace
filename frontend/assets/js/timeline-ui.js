@@ -25,7 +25,9 @@
   });
 
   function project(msgs, evs, files, status) {
-    const nodes = msgs.map((m, i) => ({...m, type:"message", key:"m-" + m.id, order:i, at:stamp(m.created_at)}));
+    // Message array order is the conversation turn order. Timestamps alone are
+    // unreliable when a follow-up arrives before the previous answer is saved.
+    const nodes = msgs.map((m, i) => ({...m, type:"message", key:"m-" + m.id, order:i, at:stamp(m.created_at), turn:i}));
     const pending = new Map();
     for (const e of evs) {
       const p = e.payload || {}, tool = p.tool || e.title;
@@ -44,16 +46,48 @@
       } else if (e.event_type === "approval" && (p.status === "pending" || p.hitl)) {
         nodes.push({type:"question", key:"q-"+e.seq, at:stamp(e.created_at), order:e.seq, content:e.content, approvalId:p.approval_id});
       } else if (e.event_type === "response_end" && p.has_tools && !p.child && e.content) {
-        nodes.push({type:"narration", key:"n-"+e.seq, at:stamp(e.created_at), order:e.seq, content:e.content});
+        // Skip tool-turn narration when the final assistant message already covers it.
+        const covered = msgs.some(m => m.role === "assistant" && m.content && (
+          m.content === e.content || m.content.startsWith(String(e.content).slice(0, 80))
+        ));
+        if (!covered) nodes.push({type:"narration", key:"n-"+e.seq, at:stamp(e.created_at), order:e.seq, content:e.content});
       }
     }
-    for (const a of files || []) {
+    const fileNodes = (files || []).map(a => {
       const last = [...evs].reverse().find(e => e.event_type === "artifact" && e.payload?.artifact_id === a.id);
-      nodes.push({type:"file", key:"f-"+a.id, at:stamp(last?.created_at || a.created_at), order:999, file:a});
+      return {type:"file", key:"f-"+a.id, at:stamp(last?.created_at || a.created_at), order:999, file:a};
+    });
+    // Place non-message nodes by time among message turns; never reorder messages.
+    // Keep file cards after the turn's assistant reply so they don't sit inside the answer.
+    const msgNodes = nodes.filter(n => n.type === "message");
+    const others = nodes.filter(n => n.type !== "message" && n.type !== "file").sort((a, b) => a.at - b.at || a.order - b.order);
+    const placed = [];
+    let oi = 0;
+    for (let i = 0; i < msgNodes.length; i++) {
+      const cur = msgNodes[i];
+      const nextAt = msgNodes[i + 1] ? msgNodes[i + 1].at : Number.POSITIVE_INFINITY;
+      while (oi < others.length && others[oi].at < cur.at) {
+        placed.push(others[oi++]);
+      }
+      placed.push(cur);
+      while (oi < others.length && others[oi].at >= cur.at && others[oi].at < nextAt) {
+        placed.push(others[oi++]);
+      }
+      if (cur.role === "assistant") {
+        const due = [];
+        for (let fi = fileNodes.length - 1; fi >= 0; fi--) {
+          if (fileNodes[fi].at <= nextAt) due.unshift(fileNodes.splice(fi, 1)[0]);
+        }
+        placed.push(...due);
+      }
     }
-    nodes.sort((a,b) => a.at-b.at || a.order-b.order);
-    // Old tasks have no message timestamps: keep the initial user at the beginning.
-    return nodes;
+    while (oi < others.length) placed.push(others[oi++]);
+    placed.push(...fileNodes);
+    return placed;
+  }
+
+  function liveResponseHtml() {
+    return `<article data-node-key="stream-live" class="thread-node message-node from-assistant live-response"><span class="thread-dot assistant-dot working">✳</span><div class="message-head"><strong>Workspace</strong><span>正在回答</span></div><div class="message-surface markdown">${markdown(partial)}</div></article>`;
   }
 
   function activity(items) {
@@ -72,7 +106,19 @@
     const nodes = project(messages, [...events.values()], data.artifacts, data.status);
     let html = '<div class="thread-date"><span></span>这段对话<span></span></div>', group = [];
     const flush = () => { if (group.length) html += activity(group); group = []; };
+    const streamAt = stamp(partialAt);
+    let partialInserted = false;
+    const insertLiveBeforeFollowUp = (n) => {
+      if (!partial || partialInserted || n.type !== "message" || n.role !== "user") return;
+      // Follow-ups posted after response_start belong after the in-flight answer.
+      if (streamAt && n.at > streamAt) {
+        flush();
+        html += liveResponseHtml();
+        partialInserted = true;
+      }
+    };
     for (const n of nodes) {
+      insertLiveBeforeFollowUp(n);
       if (n.type === "activity") { group.push(n); continue; } flush();
       if (n.type === "message" || n.type === "narration") {
         const user = n.role === "user";
@@ -87,7 +133,7 @@
     }
     flush();
     if (data.artifacts?.length) html += `<section class="thread-node zip-delivery"><span class="thread-dot file-dot">↓</span><button type="button" class="thread-artifact" data-download-bundle><span class="file-type">ZIP</span><span class="file-description"><strong>全部文件打包下载</strong><small>${data.artifacts.filter(a=>!a.name.toLowerCase().endsWith(".zip")).length} 个文件 · 保留目录结构</small></span><span class="file-open">↓</span></button></section>`;
-    if (partial) html += `<article data-node-key="stream-live" class="thread-node message-node from-assistant live-response"><span class="thread-dot assistant-dot working">✳</span><div class="message-head"><strong>Workspace</strong><span>正在回答</span></div><div class="message-surface markdown">${markdown(partial)}</div></article>`;
+    if (partial && !partialInserted) html += liveResponseHtml();
     if (!terminal(data.status) && !partial) html += `<div class="thread-node thread-working"><span class="thread-dot assistant-dot working">✳</span><div class="thinking-dots"><i></i><i></i><i></i></div><span>${data.status === "waiting_approval" ? "等待你确认后继续" : "正在处理你的消息"}</span></div>`;
     if (data.error_message) html += `<div class="thread-node"><span class="thread-dot error-dot">!</span><div class="thread-error"><strong>这一步暂时没有完成</strong><p>${esc(data.error_message)}</p><small>对话已保留。你可以补充要求，或点击上方重试。</small></div></div>`;
     if (terminal(data.status)) html += `<div class="thread-end"><span>${data.status === "completed" ? "✓ 本轮已完成，可以继续追问" : "本轮已结束，可以继续对话"}</span></div>`;
@@ -104,9 +150,21 @@
   }
   function schedule() { if (draftFrame) return; draftFrame = requestAnimationFrame(() => { draftFrame = null; render(); }); }
   function resetStream() { smooth.reset(); streamOpen=false;streamBlocked=false;eventQueue=[];heldUpdate=null; }
+  function mergeMessages(incoming) {
+    if (!incoming?.length) return messages;
+    const known = new Set(incoming.map(m => m.id));
+    const serverContents = new Set(incoming.filter(m => m.role === "user").map(m => m.content));
+    // Drop optimistic local bubbles once the server echo arrives.
+    const extras = messages.filter(m => {
+      if (known.has(m.id)) return false;
+      if (String(m.id || "").startsWith("local-user-") && serverContents.has(m.content)) return false;
+      return true;
+    });
+    return extras.length ? [...incoming, ...extras] : incoming;
+  }
   function applyUpdate(next) {
     data = {...data, ...next};
-    if (next.messages?.length) messages = next.messages;
+    if (next.messages?.length) messages = mergeMessages(next.messages);
     else if (next.result && !messages.some(m => m.role === "assistant" && m.content === next.result)) messages.push({id:"result-"+Date.now(),role:"assistant",content:next.result,created_at:next.finished_at || new Date().toISOString()});
     if (messages.some(m=>m.role === "assistant" && m.content === partial) || next.status === "completed") partial="";
     render();
@@ -161,6 +219,14 @@
         return;
       }
       applyUpdate(next);
+    },
+    appendUser(message) {
+      if (!message?.content) return;
+      const id = message.id || ("local-user-" + Date.now());
+      if (messages.some(m => m.id === id || (m.role === "user" && m.content === message.content && Math.abs(stamp(m.created_at) - stamp(message.created_at || Date.now())) < 2000))) return;
+      messages = [...messages, {id, role:"user", content:message.content, created_at:message.created_at || new Date().toISOString()}];
+      cache = "";
+      render();
     },
     event(e) { if (received.has(e.seq)) return;received.add(e.seq);eventQueue.push(e);pumpEvents(); },
     state(text) { if (lastState === text) return; lastState=text; const el=document.getElementById("chat-state"); if(el) el.textContent=text; },

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import uuid
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 from backend.db.session import session_scope
 from backend.models.hitl import TaskMessage
@@ -41,10 +41,69 @@ async def load_conversation(task_id: str, fallback: str) -> tuple[list[dict], st
                 task.execution_mode if task else "auto")
 
 
+def _aware(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
 async def save_answer(task_id: str, text: str) -> None:
+    """Persist assistant reply, keeping turn order even if the user followed up early.
+
+    Follow-up user messages may arrive while this turn is still running. Their
+    wall-clock ``created_at`` can then precede the answer. Anchor the answer
+    immediately after the latest *consumed* user turn (and before any pending
+    follow-ups) so chronological UI order stays correct.
+    """
     async with session_scope() as session:
-        session.add(TaskMessage(id=str(uuid.uuid4()), task_id=task_id, role="assistant",
-            content=text, consumed=1, created_at=datetime.now(timezone.utc)))
+        last_user = (
+            await session.execute(
+                select(TaskMessage)
+                .where(
+                    TaskMessage.task_id == task_id,
+                    TaskMessage.role == "user",
+                    TaskMessage.consumed == 1,
+                )
+                .order_by(TaskMessage.created_at.desc(), TaskMessage.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        pending = (
+            await session.execute(
+                select(TaskMessage)
+                .where(
+                    TaskMessage.task_id == task_id,
+                    TaskMessage.role == "user",
+                    TaskMessage.consumed == 0,
+                )
+                .order_by(TaskMessage.created_at.asc(), TaskMessage.id.asc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+        now = datetime.now(timezone.utc)
+        created = now
+        anchor = _aware(last_user.created_at) if last_user else None
+        if anchor is not None:
+            created = max(created, anchor + timedelta(milliseconds=1))
+        ceiling = _aware(pending.created_at) if pending else None
+        if ceiling is not None:
+            # Keep answer visually before any mid-turn follow-up.
+            before = ceiling - timedelta(milliseconds=1)
+            if anchor is not None and before <= anchor:
+                before = anchor + timedelta(microseconds=1000)
+            created = min(created, before)
+
+        session.add(
+            TaskMessage(
+                id=str(uuid.uuid4()),
+                task_id=task_id,
+                role="assistant",
+                content=text,
+                consumed=1,
+                created_at=created,
+            )
+        )
 
 
 def route_mode(text: str, requested: str) -> str:

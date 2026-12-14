@@ -839,6 +839,7 @@ function renderTaskRail() {
       <details class="thread-menu"><summary aria-label="会话操作">⋯</summary><div>
         <button type="button" data-rerun="${escapeHtml(task.id)}">↻ 再执行一次</button>
         <button type="button" data-schedule="${escapeHtml(task.id)}">◷ 设为定时</button>
+        <button type="button" class="danger" data-delete-task="${escapeHtml(task.id)}">🗑 删除对话</button>
       </div></details>
     </div>
   `).join("") || '<div class="empty">没有匹配的会话</div>';
@@ -866,6 +867,32 @@ function renderTaskRail() {
       openScheduleFromTask(btn.dataset.schedule);
     });
   });
+  $("task-rail").querySelectorAll("[data-delete-task]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      deleteConversation(btn.dataset.deleteTask).catch((err) => alert(err.message));
+    });
+  });
+}
+
+async function deleteConversation(taskId) {
+  const task = tasks.find((t) => t.id === taskId);
+  const label = task?.name || taskId;
+  if (!confirm(`确定删除对话「${label}」？\n相关消息、产物与记录将一并删除，且不可恢复。`)) {
+    return;
+  }
+  const menu = $("task-rail")?.querySelector(`details.thread-menu[open]`);
+  if (menu) menu.removeAttribute("open");
+  closeStream();
+  await api(`/api/tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" });
+  tasks = tasks.filter((t) => t.id !== taskId);
+  taskRailKey = "";
+  if (activeTaskId === taskId) {
+    showWelcome();
+  } else {
+    renderTaskRail();
+  }
+  await loadTasks();
 }
 
 async function rerunTask(taskId) {
@@ -1543,6 +1570,10 @@ $("launch-btn").addEventListener("click", async () => {
 
 $("refresh-tasks").addEventListener("click", () => loadTasks().catch(console.error));
 $("back-welcome").addEventListener("click", () => showWelcome());
+$("delete-conversation-btn")?.addEventListener("click", () => {
+  if (!activeTaskId) return;
+  deleteConversation(activeTaskId).catch((err) => alert(err.message));
+});
 $("stop-btn").addEventListener("click", async () => {
   if (!activeTaskId) return;
   try {
@@ -1943,13 +1974,11 @@ async function refreshMe() {
     currentUser = await api("/api/auth/me");
     const label = `${currentUser.username} · ${currentUser.role}`;
     $("current-user").textContent = label;
-    if ($("topbar-user-label")) $("topbar-user-label").textContent = label;
     $("logout-btn").hidden = currentUser.auth_type !== "session";
     $("connection-state").textContent = "服务在线";
   } catch {
     currentUser = null;
     $("current-user").textContent = "未登录";
-    if ($("topbar-user-label")) $("topbar-user-label").textContent = "未登录";
     $("logout-btn").hidden = true;
   }
 }
@@ -2011,11 +2040,8 @@ $("logout-btn")?.addEventListener("click", async () => {
   currentUser = null;
   showLogin(true);
   $("current-user").textContent = "未登录";
-  if ($("topbar-user-label")) $("topbar-user-label").textContent = "未登录";
   $("logout-btn").hidden = true;
 });
-
-$("topbar-settings")?.addEventListener("click", () => switchView("settings"));
 
 $("refresh-approvals")?.addEventListener("click", () => loadApprovals().catch(console.error));
 $("refresh-memory")?.addEventListener("click", () => loadMemory().catch(console.error));
@@ -2266,16 +2292,35 @@ $("chat-composer").addEventListener("submit", async event => {
       pendingImageUrls = [];
       if ($("chat-images-label")) $("chat-images-label").textContent = "";
       if ($("chat-images")) $("chat-images").value = "";
+      $("chat-input").value = "";
+      sessionStorage.removeItem("aw_draft_new");
+      $("hitl-box").hidden = true;
+      await loadTasks();
+      await openTask(openedId);
     } else {
+      // Follow-up: keep the live stream; do not full-reset (that reordered bubbles).
+      const sentAt = new Date().toISOString();
+      WorkspaceChat.appendUser({ content, created_at: sentAt });
+      $("chat-input").value = "";
+      sessionStorage.removeItem("aw_draft_" + taskId);
+      $("hitl-box").hidden = true;
       await api(`/api/tasks/${encodeURIComponent(taskId)}/messages`, {
         method: "POST", body: JSON.stringify({content,execution_mode:$("chat-mode").value})
       });
+      await loadTasks();
+      if (activeTaskId === taskId) {
+        const detail = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
+        if (activeTaskId === taskId) {
+          WorkspaceChat.update(detail);
+          WorkspaceChat.state(statusText[detail.status] || detail.status);
+          $("active-meta").textContent = `${agentLabel(detail.agent)} · ${statusText[detail.status] || detail.status}`;
+          updateActionButtons(detail.status);
+          if (!eventSource && !["completed", "failed", "cancelled", "timed_out"].includes(detail.status)) {
+            openTask(taskId).catch(console.error);
+          }
+        }
+      }
     }
-    $("chat-input").value = "";
-    sessionStorage.removeItem("aw_draft_" + (taskId || "new"));
-    $("hitl-box").hidden = true;
-    await loadTasks();
-    if (activeTaskId === taskId) await openTask(openedId);
   } catch (error) { WorkspaceChat.state(error.message); }
   finally { $("chat-send").disabled = false; $("chat-input").focus(); }
 });

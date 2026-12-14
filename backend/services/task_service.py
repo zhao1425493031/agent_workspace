@@ -263,6 +263,49 @@ class TaskService:
             raise HTTPException(status_code=404, detail="产物文件缺失")
         return path, row
 
+    async def delete_task(self, task_id: str, actor: Actor | None = None) -> None:
+        """Delete a conversation/task and related rows/files."""
+        import shutil
+
+        from sqlalchemy import delete
+
+        from backend.models.pack import MediaJob
+        from backend.runtime.artifacts import artifacts_root
+        from backend.runtime.workspace_scope import scope_name
+
+        task = await self.repo.get(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="对话不存在")
+        if actor is not None:
+            assert_can_access_owned(created_by=task.created_by, actor=actor)
+
+        artifacts = (
+            await self.session.execute(select(Artifact).where(Artifact.task_id == task_id))
+        ).scalars().all()
+        for row in artifacts:
+            try:
+                path = (DATA_DIR / row.relative_path).resolve()
+                root = DATA_DIR.resolve()
+                if path.is_relative_to(root) and path.is_file():
+                    path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+        await self.session.execute(delete(MediaJob).where(MediaJob.task_id == task_id))
+        await self.session.delete(task)
+        await self.session.commit()
+
+        # Remove on-disk artifact/workspace dirs (best-effort)
+        for folder in (
+            artifacts_root() / task_id,
+            Path(self.settings.workspace_sandbox_dir) / scope_name(task_id),
+        ):
+            try:
+                if folder.is_dir():
+                    shutil.rmtree(folder, ignore_errors=True)
+            except OSError:
+                pass
+
     async def claim_orphan_tasks(self, *, owner: str) -> int:
         """Assign created_by for legacy NULL-owner tasks/memories (admin only)."""
         from backend.models.memory import TaskMemory
