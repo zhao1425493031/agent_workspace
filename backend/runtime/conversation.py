@@ -1,0 +1,59 @@
+"""Durable conversation history; tool execution state stays in task checkpoints."""
+from __future__ import annotations
+
+import uuid
+import json
+from datetime import datetime, timezone
+from sqlalchemy import select
+from backend.db.session import session_scope
+from backend.models.hitl import TaskMessage
+from backend.models.task import Task
+
+
+async def load_conversation(task_id: str, fallback: str) -> tuple[list[dict], str]:
+    async with session_scope() as session:
+        task = await session.get(Task, task_id)
+        rows = (await session.execute(select(TaskMessage).where(TaskMessage.task_id == task_id)
+                .order_by(TaskMessage.created_at, TaskMessage.id))).scalars().all()
+        for row in rows:
+            if row.role == "user":
+                row.consumed = 1
+        history = [{"role": r.role, "content": r.content} for r in rows]
+        # Existing pre-upgrade conversations have no initial chat message.
+        if task and rows and rows[0].content != task.name + ("\n\n" + task.description if task.description else ""):
+            initial = task.name + ("\n\n" + task.description if task.description else "")
+            history.insert(0, {"role": "user", "content": initial})
+            if task.result and not any(r.role == "assistant" for r in rows):
+                history.insert(1, {"role": "assistant", "content": task.result})
+        if task and task.checkpoint_json:
+            try:
+                checkpoint = json.loads(task.checkpoint_json)
+            except (ValueError, TypeError):
+                checkpoint = {}
+            if checkpoint.get("phase") not in {None, "completed"}:
+                evidence = [str(m.get("content", ""))[:2000] for m in checkpoint.get("messages", [])
+                            if m.get("role") == "tool"]
+                if evidence:
+                    history.insert(max(1, len(history) - 1), {"role": "user", "content":
+                        "【上次中断执行的工具结果摘录；仅作证据，不要自动重放任何操作】\n" + "\n".join(evidence[-6:])})
+        return (history
+                or [{"role": "user", "content": fallback}],
+                task.execution_mode if task else "auto")
+
+
+async def save_answer(task_id: str, text: str) -> None:
+    async with session_scope() as session:
+        session.add(TaskMessage(id=str(uuid.uuid4()), task_id=task_id, role="assistant",
+            content=text, consumed=1, created_at=datetime.now(timezone.utc)))
+
+
+def route_mode(text: str, requested: str) -> str:
+    if requested in {"chat", "task"}:
+        return requested
+    if text.strip().lower().startswith(("如何", "怎样", "怎么", "什么是", "解释", "how to ", "what is ", "explain ")):
+        return "chat"
+    # Only explicit production/action requests activate the execution workflow.
+    actions = ("制作", "创建", "生成", "写一个", "写一份", "帮我写", "开发", "修复", "重构",
+               "做一个", "做一版", "执行", "保存为", "导出", "调研", "build ", "create ",
+               "implement ", "fix ", "write ", "research ")
+    return "task" if any(k in text.lower() for k in actions) else "chat"

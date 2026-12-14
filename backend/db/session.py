@@ -15,11 +15,13 @@ from backend.db.base import Base
 from backend.db.schema_upgrade import ensure_schema
 from backend.models import agent as _agent_models  # noqa: F401
 from backend.models import audit as _audit_models  # noqa: F401
+from backend.models import collab as _collab_models  # noqa: F401
 from backend.models import hitl as _hitl_models  # noqa: F401
 from backend.models import memory as _memory_models  # noqa: F401
 from backend.models import runtime as _runtime_models  # noqa: F401
 from backend.models import schedule as _schedule_models  # noqa: F401
 from backend.models import task as _task_models  # noqa: F401
+from backend.models import user as _user_models  # noqa: F401
 
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
@@ -32,7 +34,8 @@ def _build_engine(settings: Settings) -> AsyncEngine:
         "pool_pre_ping": True,
     }
     if settings.is_sqlite:
-        kwargs["connect_args"] = {"check_same_thread": False}
+        # timeout: wait on locks instead of failing immediately under concurrent writers
+        kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30}
     else:
         kwargs.update(
             {
@@ -60,6 +63,8 @@ async def init_db(settings: Settings | None = None) -> None:
             cursor = connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA busy_timeout=30000")
+            cursor.execute("PRAGMA synchronous=NORMAL")
             cursor.close()
 
         event.listen(_engine.sync_engine, "connect", _sqlite_on_connect)

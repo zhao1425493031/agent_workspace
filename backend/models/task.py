@@ -32,6 +32,7 @@ class Task(Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     agent: Mapped[str] = mapped_column(String(64), nullable=False)
+    execution_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="auto", server_default="auto")
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
     result: Mapped[str] = mapped_column(Text, nullable=False, default="")
     error_message: Mapped[str] = mapped_column(Text, nullable=False, default="")

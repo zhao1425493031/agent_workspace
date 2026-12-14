@@ -5,24 +5,48 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agent Workspace</title>
   <link rel="stylesheet" href="/assets/css/app.css">
+  <link rel="stylesheet" href="/assets/css/workspace.css">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
 </head>
 <body>
+  <div id="login-layer" class="login-layer hidden" inert>
+    <form id="login-form" class="login-card" autocomplete="on">
+      <div class="brand" style="padding:0 0 12px">
+        <div class="brand-mark">AW</div>
+        <div>
+          <b>Agent Workspace</b>
+          <small>登录工作台</small>
+        </div>
+      </div>
+      <label for="login-username">用户名</label>
+      <input id="login-username" name="username" value="admin" required autocomplete="username">
+      <label for="login-password">密码</label>
+      <input id="login-password" name="password" type="password" required autocomplete="current-password" placeholder="默认 admin123">
+      <button class="primary" type="submit" style="width:100%;margin-top:12px">登录</button>
+      <p class="hint" style="margin-top:12px">也可用服务 API Token（设置页）进行机器调用。</p>
+      <p id="login-error" class="login-error" hidden></p>
+    </form>
+  </div>
+
   <div class="cockpit">
     <aside class="rail">
       <div class="brand">
         <div class="brand-mark">AW</div>
         <div>
           <b>Agent Workspace</b>
-          <small>Enterprise Runtime</small>
+          <small>智能工作台</small>
         </div>
       </div>
       <nav class="rail-nav">
-        <button class="rail-btn active" data-view="run" type="button">运行现场</button>
-        <button class="rail-btn" data-view="agents" type="button">Agents</button>
-        <button class="rail-btn" data-view="tools" type="button">工具</button>
+        <button class="rail-btn active" data-view="dashboard" type="button">总览</button>
+        <button class="rail-btn" data-view="run" type="button">工作台</button>
+        <button class="rail-btn" data-view="approvals" type="button">审批</button>
+        <button class="rail-btn" data-view="memory" type="button">知识库</button>
+        <button class="rail-btn" data-view="evals" type="button">评测</button>
+        <button class="rail-btn" data-view="ops" type="button">运营中心</button>
+        <button class="rail-btn" data-view="capabilities" type="button">助手与能力</button>
         <button class="rail-btn" data-view="settings" type="button">设置</button>
       </nav>
       <div class="rail-foot">
@@ -30,78 +54,222 @@
           <span class="pulse" aria-hidden="true"></span>
           <span id="connection-state">连接中…</span>
         </div>
-        <small>v2.4.0</small>
+        <div class="user-row">
+          <span id="current-user">未登录</span>
+          <button class="ghost tiny" id="logout-btn" type="button" hidden>退出</button>
+        </div>
+        <small>v2.7.0</small>
       </div>
     </aside>
 
-    <section id="view-run" class="stage">
-      <div class="col tasks-col">
-        <div class="col-head">
-          <h2>任务</h2>
-          <button class="ghost" id="refresh-tasks" type="button">刷新</button>
-        </div>
-        <div id="runtime-banner" class="runtime-banner" hidden></div>
-        <div class="composer">
-          <input id="goal-name" maxlength="120" placeholder="目标标题，例如：调研 FastAPI Agent 最佳实践">
-          <textarea id="goal-desc" rows="3" placeholder="补充说明（可选）…"></textarea>
-          <div class="composer-row">
-            <select id="goal-agent" aria-label="选择 Agent"></select>
-            <button class="primary" id="launch-btn" type="button">启动</button>
-          </div>
-        </div>
-        <div id="task-rail" class="task-rail"></div>
-        <div class="panel compact-stats">
-          <h3>队列</h3>
-          <div id="run-stats" class="kv"></div>
-        </div>
-      </div>
-
-      <div class="col timeline-col">
+    <section id="view-dashboard" class="stage manage-stage">
+      <div class="manage-wrap dash-wrap">
         <div class="col-head">
           <div>
-            <p class="eyebrow" id="active-meta">选择或启动一个任务</p>
-            <h2 id="active-title">执行过程</h2>
+            <p class="eyebrow">Dashboard</p>
+            <h2>运营总览</h2>
           </div>
           <div class="head-actions">
-            <button class="ghost danger" id="stop-btn" type="button" hidden>停止</button>
-            <button class="ghost" id="retry-btn" type="button" hidden>重试</button>
+            <button class="ghost" id="refresh-dashboard" type="button">刷新</button>
+            <button class="primary" id="goto-workbench" type="button">去工作台</button>
           </div>
         </div>
-        <div id="lane-legend" class="lane-legend" hidden></div>
-        <div id="timeline" class="timeline-board">
-          <div class="empty">从左侧启动任务。时间线将展示思考、工具调用与交接。</div>
+        <div id="dash-alerts" class="dash-alerts"></div>
+        <div class="dash-kpis" id="dash-kpis"></div>
+        <div id="dash-resources" class="resource-grid"></div>
+        <div class="dash-grid">
+          <div class="panel">
+            <div class="col-head"><h3>服务健康</h3></div>
+            <div id="dash-health" class="health-list"></div>
+          </div>
+          <div class="panel">
+            <div class="col-head"><h3>启用中的定时</h3><button class="ghost tiny" id="goto-schedules" type="button">管理</button></div>
+            <div id="dash-schedules" class="manage-list tight"></div>
+          </div>
+          <div class="panel grow">
+            <div class="col-head"><h3>最近任务</h3><button class="ghost tiny" id="goto-run-from-dash" type="button">全部</button></div>
+            <div id="dash-recent" class="manage-list tight"></div>
+          </div>
         </div>
-        <div class="action-dock">
-          <div id="approval-banner" class="approval-banner" hidden></div>
-          <div id="hitl-box" class="hitl-box" hidden>
-            <div>
-              <b>需要你的输入</b>
-              <div class="hint" id="hitl-question">Agent 正在等待回复</div>
+      </div>
+    </section>
+
+    <section id="view-approvals" class="stage manage-stage hidden">
+      <div class="manage-wrap">
+        <div class="col-head">
+          <div>
+            <p class="eyebrow">审批</p>
+            <h2>待确认事项</h2>
+          </div>
+          <button class="ghost" id="refresh-approvals" type="button">刷新</button>
+        </div>
+        <div id="approvals-list" class="manage-list"></div>
+      </div>
+    </section>
+
+    <section id="view-memory" class="stage manage-stage hidden">
+      <div class="manage-wrap">
+        <div class="col-head">
+          <div>
+            <p class="eyebrow">知识库</p>
+            <h2>任务记忆</h2>
+          </div>
+          <button class="ghost" id="refresh-memory" type="button">刷新</button>
+        </div>
+        <div class="panel" style="margin-bottom:12px">
+          <div class="composer-row">
+            <input id="memory-query" placeholder="搜索记忆…">
+            <button class="primary" id="memory-search-btn" type="button">搜索</button>
+          </div>
+        </div>
+        <div class="panel" style="margin-bottom:12px">
+          <h3>手工新增</h3>
+          <input id="memory-title" placeholder="标题">
+          <textarea id="memory-summary" rows="3" placeholder="摘要内容" style="margin-top:8px"></textarea>
+          <div class="composer-row" style="margin-top:8px">
+            <button class="primary" id="memory-add-btn" type="button">添加</button>
+          </div>
+        </div>
+        <div id="memory-list" class="manage-list"></div>
+      </div>
+    </section>
+
+    <section id="view-evals" class="stage manage-stage hidden">
+      <div class="manage-wrap">
+        <div class="col-head">
+          <div>
+            <p class="eyebrow">评测</p>
+            <h2>能力回归</h2>
+          </div>
+          <div class="head-actions">
+            <button class="ghost" id="refresh-evals" type="button">刷新用例</button>
+            <button class="primary" id="run-evals-btn" type="button">运行评测</button>
+          </div>
+        </div>
+        <p class="hint">使用真实模型评测问答、多轮记忆、格式和文件交付，会消耗模型额度。检查内容、工具调用和完成时间。</p>
+        <div id="eval-summary" class="dash-alerts"></div>
+        <div id="evals-list" class="manage-list"></div>
+      </div>
+    </section>
+
+    <section id="view-run" class="stage work-stage hidden">
+      <div class="col history-col">
+        <div class="col-head">
+          <h2>会话记录</h2>
+          <button class="ghost" id="refresh-tasks" type="button">刷新</button>
+        </div>
+        <div id="ready-banner" class="ready-banner" hidden></div>
+        <div class="history-stats" id="run-stats"></div>
+        <div id="task-rail" class="task-rail"></div>
+      </div>
+
+      <div class="col workspace-col">
+        <div id="welcome-panel" class="welcome-panel">
+          <p class="eyebrow">AGENT WORKSPACE / 与想法一起前进</p>
+          <h2>从一个问题，<br>到一件完成的事。</h2>
+          <p class="lede">问一个问题，梳理一段想法，或把具体工作交给助手。</p>
+          <div id="template-grid" class="template-grid"></div>
+          <div class="ask-box">
+            <input id="goal-name" maxlength="120" placeholder="例如：为 IT 公司做一版官网首页" autocomplete="off" data-lpignore="true" data-1p-ignore>
+            <textarea id="goal-desc" rows="3" placeholder="补充背景、风格、必须包含的内容（可选）…" autocomplete="off" data-lpignore="true" data-1p-ignore></textarea>
+            <details class="advanced">
+              <summary>高级选项</summary>
+              <label class="sr-only" for="goal-agent">选择助手</label>
+              <select id="goal-agent" aria-label="选择助手"></select>
+            </details>
+            <div class="ask-actions">
+              <label class="mode-control">工作方式 <select id="execution-mode"><option value="auto">自动判断</option><option value="chat">对话</option><option value="task">执行任务</option></select></label>
+              <button class="primary" id="launch-btn" type="button">开始对话 ↗</button>
             </div>
-            <div class="actions">
-              <input id="hitl-input" placeholder="输入回复…" aria-label="人机协同回复">
-              <button class="primary" id="hitl-send" type="button">发送</button>
+          </div>
+        </div>
+
+        <div id="session-panel" class="session-panel hidden">
+          <div class="col-head">
+            <div>
+              <p class="eyebrow" id="active-meta">处理中</p>
+              <h2 id="active-title">当前工作</h2>
+            </div>
+            <div class="head-actions">
+              <button class="ghost" id="back-welcome" type="button">新建</button>
+              <button class="ghost" id="toggle-files" type="button" aria-expanded="false">文件与结果</button>
+              <button class="ghost danger" id="stop-btn" type="button" hidden>停止</button>
+              <button class="ghost" id="retry-btn" type="button" hidden>重试</button>
+            </div>
+          </div>
+
+          <div id="chat-messages" class="chat-messages" role="log" aria-label="对话记录"></div>
+          <div id="chat-state" class="chat-state" role="status" aria-live="polite"></div>
+          <form id="chat-composer" class="chat-composer">
+            <label for="chat-input" class="sr-only">发送消息</label>
+            <textarea id="chat-input" rows="2" maxlength="8000" placeholder="继续追问，或补充新的要求…" autocomplete="off"></textarea>
+            <div class="composer-footer"><span>Enter 发送 · Shift + Enter 换行</span><button class="primary" id="chat-send" type="submit">发送 ↑</button></div>
+          </form>
+          <details class="execution-details"><summary>执行进度</summary>
+          <div id="progress-strip" class="progress-strip"></div>
+          <div id="progress-feed" class="progress-feed">
+            <div class="empty">助手开始处理后，这里会显示可读进度。</div>
+          </div>
+
+          </details>
+          <details class="tech-details" id="tech-details">
+            <summary>技术详情（事件时间线）</summary>
+            <div id="lane-legend" class="lane-legend" hidden></div>
+            <div id="timeline" class="timeline-board compact"></div>
+          </details>
+
+          <details class="collab-box"><summary>备注与分享</summary>
+            <div class="col-head">
+              <h3>协作</h3>
+              <button class="ghost tiny" id="share-task-btn" type="button">生成分享链接</button>
+            </div>
+            <div id="share-link-box" class="hint" hidden></div>
+            <div id="comments-list" class="comments-list"></div>
+            <div class="composer-row">
+              <input id="comment-input" placeholder="添加备注…" autocomplete="off" data-lpignore="true" data-1p-ignore>
+              <button class="primary" id="comment-send" type="button">发送</button>
+            </div>
+          </details>
+          <div class="action-dock">
+            <div id="approval-banner" class="approval-banner" hidden></div>
+            <div id="hitl-box" class="hitl-box" hidden>
+              <div>
+                <b>需要你的确认</b>
+                <div class="hint" id="hitl-question">助手正在等待回复</div>
+              </div>
+              <div class="actions">
+                <input id="hitl-input" placeholder="输入补充说明…" aria-label="补充说明" autocomplete="off" data-lpignore="true" data-1p-ignore>
+                <button class="primary" id="hitl-send" type="button">发送</button>
+              </div>
             </div>
           </div>
         </div>
       </div>
 
-      <div class="col delivery-col">
+      <div class="col result-col">
         <div class="col-head">
           <div>
-            <p class="eyebrow">Delivery</p>
-            <h2>产物工作台</h2>
+            <p class="eyebrow">交付</p>
+            <h2>结果与文件</h2>
+            <button class="ghost tiny" id="close-files" type="button">收起侧栏 ×</button>
           </div>
           <div class="delivery-tabs" role="tablist">
-            <button class="tab active" data-tab="artifacts" type="button">产物</button>
-            <button class="tab" data-tab="result" type="button">结果</button>
+            <button class="tab active" data-tab="result" type="button">结果</button>
+            <button class="tab" data-tab="artifacts" type="button">文件</button>
           </div>
         </div>
-        <div id="tab-artifacts" class="delivery-pane">
+        <div id="tab-result" class="delivery-pane">
+          <div id="result-empty" class="delivery-empty">
+            <strong>还没有结果</strong>
+            <p>选择左侧历史，或从中间发起一项新工作。完成后摘要会显示在这里。</p>
+          </div>
+          <div id="final-result" class="preview-body result-body markdown hidden">等待处理…</div>
+        </div>
+        <div id="tab-artifacts" class="delivery-pane hidden">
           <div id="artifact-list" class="artifact-rail"></div>
           <div id="delivery-empty" class="delivery-empty">
-            <strong>等待交付物</strong>
-            <p>任务运行后，可下载文件与 HTML 预览会出现在这里。</p>
+            <strong>等待文件</strong>
+            <p>可下载的报告、页面预览会出现在这里。</p>
           </div>
           <div class="preview-shell hidden" id="preview-shell">
             <div class="preview-bar">
@@ -117,46 +285,145 @@
             <pre id="artifact-preview" class="preview-body hidden"></pre>
           </div>
         </div>
-        <div id="tab-result" class="delivery-pane hidden">
-          <pre id="final-result" class="preview-body">等待 Agent…</pre>
+      </div>
+    </section>
+
+    <section id="view-ops" class="stage manage-stage hidden">
+      <div class="manage-wrap ops-wrap">
+        <div class="col-head">
+          <div>
+            <p class="eyebrow">运营</p>
+            <h2>定时 · 监控 · 审计</h2>
+          </div>
+          <button class="ghost" id="refresh-ops" type="button">刷新</button>
+        </div>
+        <div class="ops-tabs cap-tabs">
+          <button class="tab active" data-ops="schedules" type="button">定时任务</button>
+          <button class="tab" data-ops="monitor" type="button">监控设定</button>
+          <button class="tab" data-ops="audit" type="button">审计日志</button>
+        </div>
+
+        <div id="ops-schedules" class="ops-pane">
+          <div class="panel">
+            <h3>新建定时</h3>
+            <div class="preset-row" id="cron-presets">
+              <button type="button" class="ghost tiny" data-cron="0 * * * *">每小时</button>
+              <button type="button" class="ghost tiny" data-cron="0 9 * * *">每天 09:00</button>
+              <button type="button" class="ghost tiny" data-cron="0 9 * * 1">每周一 09:00</button>
+              <button type="button" class="ghost tiny" data-cron="0 0 1 * *">每月 1 日</button>
+            </div>
+            <form id="schedule-form" class="schedule-form">
+              <input id="schedule-name" placeholder="名称，如：每日竞品摘要" required>
+              <input id="schedule-task-name" placeholder="触发时的任务标题（可同名）">
+              <textarea id="schedule-desc" rows="2" placeholder="任务说明（可选）"></textarea>
+              <div class="composer-row">
+                <input id="schedule-cron" placeholder="Cron，如 0 9 * * *" value="0 9 * * *">
+                <button class="primary" type="submit">添加定时</button>
+              </div>
+            </form>
+          </div>
+          <div class="panel" style="margin-top:12px">
+            <h3>全部定时</h3>
+            <div id="schedule-list" class="manage-list"></div>
+          </div>
+        </div>
+
+        <div id="ops-monitor" class="ops-pane hidden">
+          <div class="ops-grid">
+            <div class="panel">
+              <h3>组件状态</h3>
+              <div id="monitor-components" class="health-list"></div>
+            </div>
+            <div class="panel">
+              <h3>告警阈值</h3>
+              <p class="hint">用于总览页提示，保存在本机浏览器。</p>
+              <label>失败率告警（%）</label>
+              <input id="thresh-fail-rate" type="number" min="1" max="100" value="20">
+              <label>排队积压告警</label>
+              <input id="thresh-pending" type="number" min="1" max="999" value="10">
+              <label>待确认审批告警</label>
+              <input id="thresh-approval" type="number" min="1" max="99" value="3">
+              <div class="composer-row" style="margin-top:10px">
+                <button class="primary" id="save-thresholds" type="button">保存阈值</button>
+              </div>
+              <div id="metrics-panel" class="kv" style="margin-top:14px"></div>
+            </div>
+            <div class="panel grow">
+              <h3>资源占用</h3>
+              <div id="monitor-resources" class="resource-grid"></div>
+              <h3 style="margin-top:14px">说明</h3>
+              <ul id="monitor-hints" class="hint-list"></ul>
+            </div>
+          </div>
+        </div>
+
+        <div id="ops-audit" class="ops-pane hidden">
+          <div class="panel">
+            <h3>最近审计</h3>
+            <div id="audit-list" class="manage-list tight"></div>
+          </div>
         </div>
       </div>
     </section>
 
-    <section id="view-agents" class="stage manage-stage hidden">
+    <section id="view-capabilities" class="stage manage-stage hidden">
       <div class="manage-wrap">
-        <div class="col-head"><h2>Agent 管理</h2><button class="primary" id="new-agent-btn" type="button">新建</button></div>
-        <div id="agent-manage-list" class="manage-list"></div>
-      </div>
-    </section>
-
-    <section id="view-tools" class="stage manage-stage hidden">
-      <div class="manage-wrap">
-        <div class="col-head"><h2>工具管理</h2><button class="primary" id="new-tool-btn" type="button">新建 / MCP</button></div>
-        <p class="hint">内置工具可直接调用；MCP 配置示例：{"transport":"http","url":"...","remote_name":"..."} 或 stdio {"transport":"stdio","command":"...","args":[]}。</p>
-        <div id="tool-manage-list" class="manage-list"></div>
+        <div class="cap-tabs">
+          <button class="tab active" data-cap="skills" type="button">技能包</button>
+          <button class="tab" data-cap="agents" type="button">助手</button>
+          <button class="tab" data-cap="tools" type="button">工具</button>
+        </div>
+        <div id="cap-skills" class="cap-pane">
+          <p class="hint">技能会自动注入到助手提示中，用于规范调研、交付等场景。</p>
+          <div id="skills-list" class="manage-list"></div>
+        </div>
+        <div id="cap-agents" class="cap-pane hidden">
+          <div class="col-head"><h3>助手</h3><button class="primary" id="new-agent-btn" type="button">新建</button></div>
+          <div id="agent-manage-list" class="manage-list"></div>
+        </div>
+        <div id="cap-tools" class="cap-pane hidden">
+          <div class="col-head"><h3>工具</h3><button class="primary" id="new-tool-btn" type="button">新建 / 接入</button></div>
+          <p class="hint">内置工具可直接使用；外部能力可通过 MCP 配置接入。</p>
+          <div id="tool-manage-list" class="manage-list"></div>
+        </div>
       </div>
     </section>
 
     <section id="view-settings" class="stage manage-stage hidden">
       <div class="manage-wrap settings-wrap">
         <div class="panel">
-          <h3>运行信息</h3>
+          <h3>服务状态</h3>
           <div id="settings-info" class="kv"></div>
-          <p class="hint">`EXECUTOR_MODE=auto` 会真实调用模型；`demo` 仅固定编排。密钥在 `.env`。</p>
+          <p class="hint">未配置模型时无法真实处理；可在下方添加兼容接口。</p>
         </div>
         <div class="panel">
-          <h3>API Token</h3>
-          <p class="hint">与服务器 `.env` 中 `API_TOKEN` 一致，保存在本机 localStorage。</p>
-          <label for="api-token-input">Token</label>
-          <input id="api-token-input" type="password" placeholder="粘贴 API_TOKEN" autocomplete="off">
+          <h3>访问凭证</h3>
+          <p class="hint">与服务器配置的访问令牌一致，仅保存在本机浏览器。</p>
+          <label for="api-token-input">访问令牌</label>
+          <input id="api-token-input" type="password" placeholder="粘贴访问令牌" autocomplete="new-password" data-lpignore="true" data-1p-ignore>
           <div class="composer-row" style="margin-top:8px">
-            <button class="primary" id="save-api-token" type="button">保存 Token</button>
+            <button class="primary" id="save-api-token" type="button">保存</button>
           </div>
         </div>
         <div class="panel grow">
-          <div class="col-head"><h3>模型配置</h3><button class="primary" id="new-model-btn" type="button">添加模型</button></div>
+          <div class="col-head"><h3>模型服务</h3><button class="primary" id="new-model-btn" type="button">添加</button></div>
           <div id="model-list" class="manage-list"></div>
+        </div>
+        <div class="panel grow" id="users-panel">
+          <div class="col-head"><h3>用户管理</h3></div>
+          <form id="user-create-form" class="schedule-form" autocomplete="off">
+            <div class="composer-row">
+              <input id="new-username" placeholder="用户名" required autocomplete="off">
+              <input id="new-user-password" type="password" placeholder="密码" required autocomplete="new-password">
+              <select id="new-user-role">
+                <option value="operator">operator</option>
+                <option value="viewer">viewer</option>
+                <option value="admin">admin</option>
+              </select>
+              <button class="primary" type="submit">添加用户</button>
+            </div>
+          </form>
+          <div id="users-list" class="manage-list" style="margin-top:10px"></div>
         </div>
       </div>
     </section>
@@ -167,19 +434,19 @@
       <div class="dialog-head"><h2 id="model-dialog-title">添加模型</h2><button class="close" value="cancel" type="submit">×</button></div>
       <input type="hidden" id="model-id">
       <label>名称</label><input id="model-name" required>
-      <label>Base URL</label><input id="model-base-url" required value="https://api.openai.com/v1">
+      <label>接口地址</label><input id="model-base-url" required value="https://api.openai.com/v1">
       <label>模型名</label><input id="model-model-name" required value="gpt-4o-mini">
-      <label>API Key</label><input id="model-api-key" type="password">
+      <label>API Key</label><input id="model-api-key" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore>
       <label>Temperature</label><input id="model-temperature" type="number" step="0.1" value="0.2">
       <label>Max Tokens</label><input id="model-max-tokens" type="number" value="2048">
-      <label class="check"><input id="model-default" type="checkbox"> 默认模型</label>
+      <label class="check"><input id="model-default" type="checkbox"> 设为默认</label>
       <div class="dialog-actions"><button class="ghost" value="cancel" type="submit">取消</button><button class="primary" id="save-model" value="default" type="submit">保存</button></div>
     </form>
   </dialog>
 
   <dialog id="agent-dialog">
     <form method="dialog" id="agent-form">
-      <div class="dialog-head"><h2 id="agent-dialog-title">新建 Agent</h2><button class="close" value="cancel" type="submit">×</button></div>
+      <div class="dialog-head"><h2 id="agent-dialog-title">新建助手</h2><button class="close" value="cancel" type="submit">×</button></div>
       <input type="hidden" id="agent-id">
       <label>名称</label><input id="agent-name" required>
       <label>简介</label><input id="agent-desc">
@@ -205,6 +472,26 @@
     </form>
   </dialog>
 
+  <dialog id="schedule-from-task-dialog">
+    <form method="dialog" id="schedule-from-task-form">
+      <div class="dialog-head"><h2>设为定时任务</h2><button class="close" value="cancel" type="submit">×</button></div>
+      <input type="hidden" id="sft-task-id">
+      <label>定时名称</label><input id="sft-name" required>
+      <label>任务标题</label><input id="sft-task-name" required>
+      <label>说明</label><textarea id="sft-desc" rows="3"></textarea>
+      <label>助手</label><input id="sft-agent" readonly>
+      <label>频率</label>
+      <div class="preset-row" id="sft-presets">
+        <button type="button" class="ghost tiny" data-cron="0 * * * *">每小时</button>
+        <button type="button" class="ghost tiny" data-cron="0 9 * * *">每天 09:00</button>
+        <button type="button" class="ghost tiny" data-cron="0 9 * * 1">每周一 09:00</button>
+      </div>
+      <input id="sft-cron" value="0 9 * * *" required>
+      <div class="dialog-actions"><button class="ghost" value="cancel" type="submit">取消</button><button class="primary" value="default" type="submit">创建定时</button></div>
+    </form>
+  </dialog>
+
+  <script src="/assets/js/chat-ui.js"></script>
   <script src="/assets/js/app.js"></script>
 </body>
 </html>

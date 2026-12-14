@@ -73,41 +73,43 @@ async def request_and_wait_approval(
 
     deadline = asyncio.get_event_loop().time() + settings.approval_timeout_sec
     while asyncio.get_event_loop().time() < deadline:
+        decided: str | None = None
         async with session_scope() as session:
             status = await TaskRepository(session).get_status(task_id)
             if status == "cancelling":
                 raise CancelledError()
             row = await session.get(Approval, approval_id)
-            if row and row.status == "approved":
+            if row and row.status in {"approved", "rejected", "expired"}:
+                decided = row.status
                 await TaskRepository(session).update_fields(task_id, status="running")
-                await emit_event(
-                    task_id,
-                    "approval",
-                    title=f"已批准：{tool_name}",
-                    payload={"approval_id": approval_id, "status": "approved"},
-                    log_level="success",
-                )
-                return True
-            if row and row.status == "rejected":
-                await TaskRepository(session).update_fields(task_id, status="running")
-                await emit_event(
-                    task_id,
-                    "approval",
-                    title=f"已拒绝：{tool_name}",
-                    payload={"approval_id": approval_id, "status": "rejected"},
-                    log_level="error",
-                )
-                return False
-            if row and row.status == "expired":
-                await TaskRepository(session).update_fields(task_id, status="running")
-                await emit_event(
-                    task_id,
-                    "approval",
-                    title=f"审批已过期：{tool_name}",
-                    payload={"approval_id": approval_id, "status": "expired"},
-                    log_level="error",
-                )
-                return False
+        # Emit outside the write transaction — nested sessions lock SQLite.
+        if decided == "approved":
+            await emit_event(
+                task_id,
+                "approval",
+                title=f"已批准：{tool_name}",
+                payload={"approval_id": approval_id, "status": "approved"},
+                log_level="success",
+            )
+            return True
+        if decided == "rejected":
+            await emit_event(
+                task_id,
+                "approval",
+                title=f"已拒绝：{tool_name}",
+                payload={"approval_id": approval_id, "status": "rejected"},
+                log_level="error",
+            )
+            return False
+        if decided == "expired":
+            await emit_event(
+                task_id,
+                "approval",
+                title=f"审批已过期：{tool_name}",
+                payload={"approval_id": approval_id, "status": "expired"},
+                log_level="error",
+            )
+            return False
         await asyncio.sleep(1.0)
 
     async with session_scope() as session:

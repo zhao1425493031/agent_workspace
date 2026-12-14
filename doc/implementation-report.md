@@ -149,3 +149,20 @@ v2.2.x 审查发现：审批中崩溃卡死、强制 HTML、产物 basename 冲�
    - HTTP：`{"transport":"http","url":"https://example/mcp","remote_name":"search","token":"..."}`  
    - stdio：`{"transport":"stdio","command":"npx","args":["-y","some-mcp"],"remote_name":"tool"}`  
 4. 升级已有库时，`schema_upgrade` 会为 `task_events(task_id,seq)` 建立唯一索引（必要时先去重）。
+
+---
+
+## 10. v2.7 企业产品层（补充）
+
+已补齐：
+
+| 能力 | 说明 |
+|------|------|
+| 登录账号 | `User`/`UserSession`，`admin` 种子用户；Bearer 会话 + API_TOKEN 双通道 |
+| 协作 | 任务备注 `TaskComment`；只读分享 `TaskShare` + `/share.html` |
+| 资源监控 | `psutil` → dashboard/monitor CPU/内存/磁盘 |
+| 审批中心 | 前端独立「审批」页 |
+| 知识库 | `/api/memory` 列表/检索/增删 + UI |
+| 评测控制台 | `/api/evals/cases|run` + UI；CLI 复用 `eval_service` |
+
+默认登录：`admin` / `ADMIN_PASSWORD`（缺省 `admin123`）。版本：**2.7.0**。

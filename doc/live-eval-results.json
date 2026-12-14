@@ -1,0 +1,97 @@
+{
+  "mode": "live",
+  "passed": 7,
+  "total": 7,
+  "ok": true,
+  "results": [
+    {
+      "id": "greeting",
+      "name": "你好",
+      "task_id": "7e056dbd-fe0d-42da-b9c3-e473ff080427",
+      "ok": true,
+      "artifacts": [],
+      "error": "",
+      "mode": "live",
+      "seconds": 1.95,
+      "tools": [],
+      "answer_chars": 14
+    },
+    {
+      "id": "concise",
+      "name": "只用一句话解释什么是 HTTP",
+      "task_id": "ceb26e50-407f-40c8-98b1-680530084755",
+      "ok": true,
+      "artifacts": [],
+      "error": "",
+      "mode": "live",
+      "seconds": 1.81,
+      "tools": [],
+      "answer_chars": 64
+    },
+    {
+      "id": "thanks",
+      "name": "谢谢你",
+      "task_id": "e049f5f1-24ba-46dc-b0a0-d745221d81c5",
+      "ok": true,
+      "artifacts": [],
+      "error": "",
+      "mode": "live",
+      "seconds": 1.92,
+      "tools": [],
+      "answer_chars": 11
+    },
+    {
+      "id": "memory-followup",
+      "name": "请记住：我的项目代号是青鸟，预算为三万元。只需回复收到。",
+      "task_id": "b720c5ff-c3df-40c5-892b-cfe5504428db",
+      "ok": true,
+      "artifacts": [],
+      "error": "",
+      "mode": "live",
+      "seconds": 3.64,
+      "tools": [],
+      "answer_chars": 15
+    },
+    {
+      "id": "correction",
+      "name": "我的名字是小林。请回复收到。",
+      "task_id": "b86aac93-ed3a-4788-af72-9b1dd190acf6",
+      "ok": true,
+      "artifacts": [],
+      "error": "",
+      "mode": "live",
+      "seconds": 3.75,
+      "tools": [],
+      "answer_chars": 2
+    },
+    {
+      "id": "table",
+      "name": "用 Markdown 表格比较列表和字典，给出名称和用途两列。不需要检索。",
+      "task_id": "b8da5718-1e35-4cae-8364-1793ea7a727e",
+      "ok": true,
+      "artifacts": [],
+      "error": "",
+      "mode": "live",
+      "seconds": 2.16,
+      "tools": [],
+      "answer_chars": 108
+    },
+    {
+      "id": "page-delivery",
+      "name": "制作一个简单的个人介绍网页",
+      "task_id": "3bae8136-79f5-4915-8dd9-9be8e1e05bc4",
+      "ok": true,
+      "artifacts": [
+        "pages/qingniao.html",
+        "delivery-notes.md"
+      ],
+      "error": "",
+      "mode": "live",
+      "seconds": 15.42,
+      "tools": [
+        "write_file"
+      ],
+      "answer_chars": 125
+    }
+  ]
+}

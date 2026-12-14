@@ -35,13 +35,15 @@ class Settings(BaseSettings):
         return init_settings, dotenv_settings, env_settings, file_secret_settings
 
     app_name: str = "Agent Workspace"
-    app_version: str = "2.4.0"
+    app_version: str = "2.7.0"
     app_env: Literal["development", "production"] = "development"
     debug: bool = False
     secret_key: str = "dev-change-me-agent-workspace-secret"
     api_token: str = ""
     # Comma-separated extra tokens as token:role (admin|operator|viewer)
     api_tokens_extra: str = ""
+    # Default local admin (seeded on boot). Change in production.
+    admin_password: str = "admin123"
 
     host: str = "127.0.0.1"
     port: int = 8020
@@ -100,7 +102,14 @@ class Settings(BaseSettings):
 
     cors_origins: str = Field(default="*")
 
-    @field_validator("skills_dir", "eval_dir", mode="before")
+    # Logging: daily files under LOG_DIR, split every LOG_MAX_BYTES
+    log_dir: Path = ROOT_DIR / "logs"
+    log_level: str = "INFO"
+    log_max_bytes: int = 10 * 1024 * 1024
+    log_backup_count: int = 20
+    log_retention_days: int = 14
+
+    @field_validator("skills_dir", "eval_dir", "log_dir", mode="before")
     @classmethod
     def _expand_dirs(cls, value: object) -> object:
         if value is None or value == "":

@@ -125,6 +125,39 @@ def has_structured_delivery(names: list[str]) -> bool:
     return any(not n.lower().endswith(".md") for n in names)
 
 
+def is_qa_style_task(task_hint: str = "") -> bool:
+    """True for short Q&A / fact lookups that should end with a text answer."""
+    blob = (task_hint or "").strip()
+    if not blob:
+        return False
+    # Explicit build tasks are never Q&A
+    if infer_delivery_kind(blob) in {"page", "code"}:
+        return False
+    qa_markers = (
+        "怎么样",
+        "如何",
+        "多少",
+        "什么",
+        "是否",
+        "吗？",
+        "吗?",
+        "？",
+        "?",
+        "天气",
+        "气温",
+        "温度",
+        "预报",
+        "who ",
+        "what ",
+        "when ",
+        "where ",
+        "how ",
+        "why ",
+    )
+    lower = blob.lower()
+    return any(m in blob or m in lower for m in qa_markers)
+
+
 def infer_delivery_kind(task_hint: str = "") -> DeliveryKind:
     blob = (task_hint or "").lower()
     page_keys = (
@@ -225,29 +258,9 @@ def is_incomplete_turn(
         if not strong_done:
             return True
 
-    strong_markers = (
-        "交接给",
-        "交给",
-        "handoff",
-        "现在交给",
-        "请确认",
-        "是否继续",
-        "执行前规划",
-        "规划如下",
-        "需要你确认",
-        "你希望我",
-        "要不要我",
-        "准备交付",
-        "即将交接",
-    )
-    lower = t.lower()
-    if any(m in lower or m in t for m in strong_markers):
-        return True
-    if "```" not in t and len(t) < 160:
-        return True
-    if "```" not in t and len(t) < 500 and ("规划如下" in t or "执行前规划" in t):
-        return True
-    return False
+    # A concise answer is complete. Only explicit promises with no body are unfinished.
+    return t.startswith(("现在交给", "即将交接", "执行前规划", "规划如下")) and "\n\n" not in t
+
 
 
 async def finalize_delivery(

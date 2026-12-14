@@ -10,7 +10,8 @@ from backend.core.config import get_settings
 
 
 def _sandbox_cwd() -> Path:
-    root = Path(get_settings().workspace_sandbox_dir)
+    from backend.runtime.workspace_scope import scoped_root
+    root = scoped_root(Path(get_settings().workspace_sandbox_dir))
     root.mkdir(parents=True, exist_ok=True)
     return root.resolve()
 
@@ -67,6 +68,11 @@ async def _run_process(argv: list[str]) -> tuple[bool, str]:
 
     try:
         stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.CancelledError:
+        if proc.returncode is None:
+            proc.kill()
+        await proc.communicate()
+        raise
     except asyncio.TimeoutError:
         proc.kill()
         try:
@@ -117,6 +123,11 @@ async def _run_docker(argv: list[str]) -> tuple[bool, str]:
 
     try:
         stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout + 5)
+    except asyncio.CancelledError:
+        if proc.returncode is None:
+            proc.kill()
+        await proc.communicate()
+        raise
     except asyncio.TimeoutError:
         proc.kill()
         try:

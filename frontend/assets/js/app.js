@@ -1,14 +1,73 @@
 const $ = (id) => document.getElementById(id);
+
 const statusText = {
-  pending: "等待中", queued: "排队中", running: "运行中", waiting_approval: "待审批",
-  cancelling: "取消中", cancelled: "已取消", completed: "已完成", failed: "失败", timed_out: "超时"
+  pending: "等待中",
+  queued: "排队中",
+  running: "进行中",
+  waiting_approval: "待确认",
+  cancelling: "取消中",
+  cancelled: "已取消",
+  completed: "已完成",
+  failed: "未成功",
+  timed_out: "已超时"
 };
+
+const AGENT_LABELS = {
+  Orchestrator: "智能编排",
+  Researcher: "调研助手",
+  Writer: "写作助手",
+  Coder: "开发助手"
+};
+
+const TEMPLATES = [
+  {
+    title: "行业官网首页",
+    desc: "为 IT / 科技公司设计一版主页，含价值主张与 CTA。",
+    name: "WEB开发，做一个IT相关行业的主页",
+    detail: "请产出可预览的 HTML 首页，风格专业克制，突出产品能力与联系入口。"
+  },
+  {
+    title: "竞品调研报告",
+    desc: "收集公开资料，整理结论、证据与来源。",
+    name: "竞品调研：整理公开资料与结论",
+    detail: "请做调研并写入 reports/final.md，包含结论 / 证据 / 来源三节。"
+  },
+  {
+    title: "周报摘要",
+    desc: "把本周工作整理成可读周报。",
+    name: "生成本周工作周报摘要",
+    detail: "输出结构清晰的周报：进展、风险、下周计划。"
+  },
+  {
+    title: "技术方案大纲",
+    desc: "按目标拆解模块、依赖与里程碑。",
+    name: "输出技术方案大纲",
+    detail: "给出目标、架构要点、模块拆分、风险与里程碑。"
+  }
+];
+
+const TOOL_LABELS = {
+  web_search: "检索资料",
+  fetch_url: "读取网页",
+  write_file: "生成文件",
+  read_file: "读取文件",
+  list_files: "查看文件",
+  shell: "执行命令",
+  browser_navigate: "浏览页面",
+  browser_snapshot: "抓取页面",
+  handoff_to_agent: "交接助手",
+  spawn_agents: "并行协作",
+  memory_search: "检索记忆",
+  memory_write: "写入记忆"
+};
+
 const LANE_COLORS = ["#2f81f7", "#3fb950", "#d29922", "#a371f7", "#f85149", "#79b8ff", "#56d364"];
 
 let tasks = [];
 let agents = [];
 let models = [];
 let tools = [];
+let skills = [];
 let runtimeSettings = null;
 let activeTaskId = null;
 let eventSource = null;
@@ -17,6 +76,7 @@ let renderedSeq = new Set();
 let selectedSeq = null;
 let laneColorMap = {};
 let activeArtifactId = null;
+let taskOpenVersion = 0;
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) => ({
@@ -36,9 +96,241 @@ function formatBytes(n) {
   return `${(v / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function parseDate(value) {
+  if (!value) return null;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
+  let s = String(value).trim();
+  if (!s) return null;
+  // Backend stores UTC; SQLite often returns naive ISO without Z/offset.
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s) && !/[zZ]|[+-]\d{2}:?\d{2}$/.test(s)) {
+    s = s.replace(/(\.\d{3})\d+/, "$1") + "Z";
+  }
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
 function formatTime(value) {
-  if (!value) return "—";
-  return new Date(value).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const d = parseDate(value);
+  if (!d) return "—";
+  return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+}
+
+function formatDateTime(value) {
+  const d = parseDate(value);
+  if (!d) return "—";
+  return d.toLocaleString("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false
+  });
+}
+
+function agentLabel(name) {
+  return AGENT_LABELS[name] || name || "助手";
+}
+
+function toolLabel(name) {
+  return TOOL_LABELS[name] || name || "工具";
+}
+
+function getApiToken() {
+  return localStorage.getItem("aw_session_token") || localStorage.getItem("aw_api_token") || "";
+}
+
+function getSessionToken() {
+  return localStorage.getItem("aw_session_token") || "";
+}
+
+function setSessionToken(token) {
+  localStorage.setItem("aw_session_token", token || "");
+}
+
+function setApiToken(token) {
+  localStorage.setItem("aw_api_token", token || "");
+}
+
+function clearAuth() {
+  localStorage.removeItem("aw_session_token");
+}
+
+let currentUser = null;
+
+async function api(path, options = {}) {
+  const token = getApiToken();
+  const headers = {
+    "Content-Type": "application/json",
+    ...(options.headers || {})
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const response = await fetch(path, { ...options, headers });
+  if (response.status === 204) return null;
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const detail = data.detail;
+    throw new Error(typeof detail === "string" ? detail : (detail?.[0]?.msg || data.message || "请求失败"));
+  }
+  return data;
+}
+
+function getThresholds() {
+  try {
+    return {
+      fail_rate_warn: Number(localStorage.getItem("aw_thresh_fail") || 20),
+      pending_queue_warn: Number(localStorage.getItem("aw_thresh_pending") || 10),
+      approval_warn: Number(localStorage.getItem("aw_thresh_approval") || 3)
+    };
+  } catch {
+    return { fail_rate_warn: 20, pending_queue_warn: 10, approval_warn: 3 };
+  }
+}
+
+function setThresholds(t) {
+  localStorage.setItem("aw_thresh_fail", String(t.fail_rate_warn));
+  localStorage.setItem("aw_thresh_pending", String(t.pending_queue_warn));
+  localStorage.setItem("aw_thresh_approval", String(t.approval_warn));
+}
+
+function cronLabel(cron) {
+  const map = {
+    "0 * * * *": "每小时",
+    "0 9 * * *": "每天 09:00",
+    "0 9 * * 1": "每周一 09:00",
+    "0 0 1 * *": "每月 1 日"
+  };
+  return map[cron] || cron;
+}
+
+function switchView(view) {
+  document.querySelectorAll(".rail-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.view === view);
+  });
+  ["dashboard", "run", "approvals", "memory", "evals", "ops", "capabilities", "settings"].forEach((name) => {
+    const el = $("view-" + name);
+    if (el) el.classList.toggle("hidden", name !== view);
+  });
+  if (view === "dashboard") loadDashboard().catch(console.error);
+  if (view === "settings") {
+    loadSettingsInfo().catch(console.error);
+    loadUsers().catch(() => {});
+  }
+  if (view === "ops") loadOps().catch(console.error);
+  if (view === "capabilities") loadSkills().catch(console.error);
+  if (view === "approvals") loadApprovals().catch(console.error);
+  if (view === "memory") loadMemory().catch(console.error);
+  if (view === "evals") loadEvals().catch(console.error);
+}
+
+function showLogin(show) {
+  const layer = $("login-layer");
+  if (!layer) return;
+  layer.classList.toggle("hidden", !show);
+  // Keep Chrome from treating workspace inputs as login (password save prompt).
+  if (show) {
+    layer.removeAttribute("inert");
+  } else {
+    layer.setAttribute("inert", "");
+  }
+  const user = $("login-username");
+  const pass = $("login-password");
+  if (!show) {
+    if (pass) {
+      pass.value = "";
+      pass.type = "text";
+      pass.disabled = true;
+      pass.setAttribute("autocomplete", "off");
+      pass.removeAttribute("name");
+    }
+    if (user) {
+      user.disabled = true;
+      user.setAttribute("autocomplete", "off");
+      user.removeAttribute("name");
+    }
+  } else {
+    if (user) {
+      user.disabled = false;
+      user.setAttribute("autocomplete", "username");
+      user.setAttribute("name", "username");
+    }
+    if (pass) {
+      pass.disabled = false;
+      pass.type = "password";
+      pass.setAttribute("autocomplete", "current-password");
+      pass.setAttribute("name", "password");
+    }
+  }
+}
+
+function renderResources(targetId, resources) {
+  const el = $(targetId);
+  if (!el) return;
+  const r = resources || {};
+  if (!r.available) {
+    el.innerHTML = '<div class="empty">资源监控不可用（需安装 psutil）</div>';
+    return;
+  }
+  const cards = [
+    { label: "进程 CPU", value: r.process_cpu_percent, unit: "%", pct: r.process_cpu_percent },
+    { label: "进程内存", value: r.process_rss_mb, unit: " MB", pct: null },
+    { label: "系统内存", value: r.system_mem_percent, unit: "%", pct: r.system_mem_percent },
+    { label: "磁盘", value: r.disk_percent, unit: "%", pct: r.disk_percent }
+  ];
+  el.innerHTML = cards.map((c) => `
+    <div class="resource-card">
+      <span>${c.label}</span>
+      <b>${c.value == null ? "—" : c.value}${c.value == null ? "" : c.unit}</b>
+      ${c.pct != null ? `<div class="resource-bar"><i style="width:${Math.min(100, Number(c.pct) || 0)}%"></i></div>` : ""}
+    </div>`).join("");
+}
+
+function showWelcome() {
+  activeTaskId = null;
+  closeStream();
+  $("welcome-panel").classList.remove("hidden");
+  $("session-panel").classList.add("hidden");
+  setResultEmpty(true);
+  setDeliveryEmpty(true);
+  $("final-result").textContent = "";
+  renderTaskRail();
+}
+
+function showSession() {
+  $("welcome-panel").classList.add("hidden");
+  $("session-panel").classList.remove("hidden");
+}
+
+function fillAgentSelect() {
+  const enabled = agents.filter((a) => a.enabled);
+  const preferred = enabled.find((a) => a.name === "Orchestrator") || enabled[0];
+  $("goal-agent").innerHTML = enabled.map((a) =>
+    `<option value="${escapeHtml(a.name)}" ${preferred && a.name === preferred.name ? "selected" : ""}>${escapeHtml(agentLabel(a.name))}</option>`
+  ).join("");
+}
+
+function fillModelSelect(selected) {
+  $("agent-model").innerHTML = '<option value="">默认模型</option>' + models.map((m) =>
+    `<option value="${escapeHtml(m.id)}" ${selected === m.id ? "selected" : ""}>${escapeHtml(m.name)}</option>`
+  ).join("");
+}
+
+function renderTemplates() {
+  $("template-grid").innerHTML = TEMPLATES.map((t, i) => `
+    <button class="template-card" type="button" data-template="${i}">
+      <b>${escapeHtml(t.title)}</b>
+      <span>${escapeHtml(t.desc)}</span>
+    </button>
+  `).join("");
+  $("template-grid").querySelectorAll("[data-template]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const t = TEMPLATES[Number(btn.dataset.template)];
+      $("goal-name").value = t.name;
+      $("goal-desc").value = t.detail;
+      $("goal-name").focus();
+    });
+  });
 }
 
 function summarizeArgs(args) {
@@ -64,78 +356,131 @@ function formatEventContent(event) {
   let body = "";
 
   if (type === "handoff") {
-    subtitle = `${payload.from_agent || "?"} → ${payload.to_agent || "?"}`;
+    subtitle = `${agentLabel(payload.from_agent)} → ${agentLabel(payload.to_agent)}`;
   } else if (type === "tool_call") {
     const tool = payload.tool || "tool";
     const argLine = summarizeArgs(payload.arguments);
-    summaryHtml = `<div class="tool-summary"><code>${escapeHtml(tool)}</code>${argLine ? " " + escapeHtml(argLine) : ""}</div>`;
+    summaryHtml = `<div class="tool-summary"><code>${escapeHtml(toolLabel(tool))}</code>${argLine ? " " + escapeHtml(argLine) : ""}</div>`;
   } else if (type === "tool_result") {
     const tool = payload.tool || "tool";
     const ok = payload.ok !== false;
-    summaryHtml = `<div class="tool-summary"><code>${escapeHtml(tool)}</code> · ${ok ? "成功" : "失败"}</div>`;
+    summaryHtml = `<div class="tool-summary"><code>${escapeHtml(toolLabel(tool))}</code> · ${ok ? "完成" : "未成功"}</div>`;
   } else if (type === "approval") {
-    subtitle = payload.tool || payload.tool_name || "";
+    subtitle = toolLabel(payload.tool || payload.tool_name || "");
   }
 
-  if (event.content && !["tool_call"].includes(type)) {
-    body = event.content.slice(0, 800);
-  } else if (type === "tool_call" && !summaryHtml && event.content) {
-    body = event.content.slice(0, 400);
-  }
+  if (event.content && type !== "tool_call") body = event.content.slice(0, 800);
+  else if (type === "tool_call" && !summaryHtml && event.content) body = event.content.slice(0, 400);
 
   return { subtitle, summaryHtml, body };
 }
 
-function getApiToken() {
-  return localStorage.getItem("aw_api_token") || "";
-}
-
-function setApiToken(token) {
-  localStorage.setItem("aw_api_token", token || "");
-}
-
-async function api(path, options = {}) {
-  const token = getApiToken();
-  const headers = {
-    "Content-Type": "application/json",
-    ...(options.headers || {})
-  };
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const response = await fetch(path, {
-    ...options,
-    headers
-  });
-  if (response.status === 204) return null;
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const detail = data.detail;
-    throw new Error(typeof detail === "string" ? detail : (detail?.[0]?.msg || data.message || "请求失败"));
+function humanProgressItem(event) {
+  const type = event.event_type || "status";
+  const payload = event.payload || {};
+  const time = formatTime(event.created_at);
+  if (type === "thought" || type === "status") {
+    return {
+      tone: "muted",
+      title: "正在分析",
+      detail: (event.content || event.title || "梳理目标与下一步").slice(0, 180),
+      time
+    };
   }
-  return data;
+  if (type === "tool_call") {
+    return {
+      tone: "",
+      title: toolLabel(payload.tool),
+      detail: summarizeArgs(payload.arguments) || (event.title || "执行中"),
+      time
+    };
+  }
+  if (type === "tool_result") {
+    return {
+      tone: payload.ok === false ? "warn" : "ok",
+      title: `${toolLabel(payload.tool)} · ${payload.ok === false ? "未成功" : "完成"}`,
+      detail: (event.content || "").slice(0, 160),
+      time
+    };
+  }
+  if (type === "handoff") {
+    return {
+      tone: "",
+      title: "交接协作",
+      detail: `${agentLabel(payload.from_agent)} → ${agentLabel(payload.to_agent)}`,
+      time
+    };
+  }
+  if (type === "approval") {
+    return {
+      tone: "warn",
+      title: "等待你的确认",
+      detail: event.content || toolLabel(payload.tool || ""),
+      time
+    };
+  }
+  if (type === "artifact" || type === "final") {
+    return {
+      tone: "ok",
+      title: type === "artifact" ? "已生成文件" : "已产出结果",
+      detail: (event.content || event.title || "").slice(0, 180),
+      time
+    };
+  }
+  return {
+    tone: "muted",
+    title: event.title || type,
+    detail: (event.content || "").slice(0, 160),
+    time
+  };
 }
 
-function switchView(view) {
-  document.querySelectorAll(".rail-btn").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.view === view);
+function buildProgressSteps(events) {
+  const steps = [
+    { key: "plan", label: "理解目标" },
+    { key: "act", label: "执行处理" },
+    { key: "deliver", label: "交付结果" }
+  ];
+  const types = new Set(events.map((e) => e.event_type));
+  const hasPlan = events.some((e) => ["thought", "status", "tool_call", "handoff"].includes(e.event_type));
+  const hasAct = events.some((e) => ["tool_call", "tool_result", "handoff", "approval"].includes(e.event_type));
+  const hasDeliver = events.some((e) => ["artifact", "final"].includes(e.event_type)) ||
+    (activeTaskId && tasks.find((t) => t.id === activeTaskId)?.status === "completed");
+
+  return steps.map((step) => {
+    let state = "";
+    if (step.key === "plan") state = hasDeliver || hasAct ? "done" : (hasPlan ? "active" : "");
+    if (step.key === "act") state = hasDeliver ? "done" : (hasAct ? "active" : "");
+    if (step.key === "deliver") state = hasDeliver ? "done" : (hasAct ? "active" : "");
+    return { ...step, state, _types: types };
   });
-  ["run", "agents", "tools", "settings"].forEach((name) => {
-    $("view-" + name).classList.toggle("hidden", name !== view);
-  });
-  if (view === "settings") loadSettingsInfo().catch(console.error);
 }
 
-function fillAgentSelect() {
-  const enabled = agents.filter((a) => a.enabled);
-  const preferred = enabled.find((a) => a.name === "Orchestrator") || enabled[0];
-  $("goal-agent").innerHTML = enabled.map((a) =>
-    `<option value="${escapeHtml(a.name)}" ${preferred && a.name === preferred.name ? "selected" : ""}>${escapeHtml(a.name)}</option>`
+function renderProgress() {
+  const strip = $("progress-strip");
+  const feed = $("progress-feed");
+  const steps = buildProgressSteps(timelineEvents);
+  strip.innerHTML = steps.map((s) =>
+    `<span class="step-chip ${s.state}"><i></i>${escapeHtml(s.label)}</span>`
   ).join("");
-}
 
-function fillModelSelect(selected) {
-  $("agent-model").innerHTML = '<option value="">默认模型</option>' + models.map((m) =>
-    `<option value="${escapeHtml(m.id)}" ${selected === m.id ? "selected" : ""}>${escapeHtml(m.name)}</option>`
-  ).join("");
+  const items = timelineEvents
+    .filter((e) => e.event_type !== "thought_delta")
+    .map(humanProgressItem);
+
+  if (!items.length) {
+    feed.innerHTML = '<div class="empty">助手开始处理后，这里会显示可读进度。</div>';
+    return;
+  }
+
+  feed.innerHTML = items.slice(-40).map((item) => `
+    <article class="progress-item ${item.tone}">
+      <div class="meta"><span>进度</span><span>${escapeHtml(item.time)}</span></div>
+      <b>${escapeHtml(item.title)}</b>
+      ${item.detail ? `<p>${escapeHtml(item.detail)}</p>` : ""}
+    </article>
+  `).join("");
+  feed.lastElementChild?.scrollIntoView({ behavior: "smooth", block: "end" });
 }
 
 function eventAgent(event) {
@@ -162,45 +507,16 @@ function renderLaneLegend() {
   legend.hidden = false;
   legend.innerHTML = agentsInPlay.map((name) => {
     const color = ensureLaneColor(name);
-    return `<span class="lane-chip"><i style="background:${color}"></i>${escapeHtml(name)}</span>`;
+    return `<span class="lane-chip"><i style="background:${color}"></i>${escapeHtml(agentLabel(name))}</span>`;
   }).join("");
-}
-
-function renderTaskRail() {
-  if (!tasks.length) {
-    $("task-rail").innerHTML = '<div class="empty">还没有任务</div>';
-    return;
-  }
-  $("task-rail").innerHTML = tasks.map((task) => `
-    <button class="task-chip ${task.id === activeTaskId ? "active" : ""}" data-id="${escapeHtml(task.id)}" type="button">
-      <div class="row-top">
-        <b>${escapeHtml(task.name)}</b>
-        <span class="id">${escapeHtml(shortId(task.id))}</span>
-      </div>
-      <small>${escapeHtml(task.agent)} · ${formatTime(task.updated_at)}</small>
-      <div class="row-bottom">
-        <span class="pill ${task.status}">${statusText[task.status] || task.status}</span>
-      </div>
-    </button>
-  `).join("");
-  $("task-rail").querySelectorAll("[data-id]").forEach((btn) => {
-    btn.addEventListener("click", () => openTask(btn.dataset.id));
-  });
-}
-
-function renderStats(stats) {
-  $("run-stats").innerHTML = `
-    <div><span>全部</span><b>${stats.total || 0}</b></div>
-    <div><span>运行中</span><b>${(stats.running || 0) + (stats.waiting_approval || 0)}</b></div>
-    <div><span>完成</span><b>${stats.completed || 0}</b></div>
-    <div><span>失败</span><b>${stats.failed || 0}</b></div>`;
 }
 
 function renderTimeline() {
   const box = $("timeline");
   renderLaneLegend();
+  renderProgress();
   if (!timelineEvents.length) {
-    box.innerHTML = '<div class="empty">等待事件…</div>';
+    box.innerHTML = '<div class="empty">暂无事件</div>';
     return;
   }
   const nodes = timelineEvents.map((event) => {
@@ -213,7 +529,7 @@ function renderTimeline() {
       <div class="t-node" style="--node-color:${color}" data-seq="${event.seq}">
         <article class="t-card ${escapeHtml(type)} ${selected}" style="--node-color:${color}">
           <div class="meta"><span class="tag">${escapeHtml(type)}</span><span>${formatTime(event.created_at)}</span></div>
-          <span class="agent-tag">${escapeHtml(agent)}</span>
+          <span class="agent-tag">${escapeHtml(agentLabel(agent))}</span>
           <b>${escapeHtml(event.title || type)}</b>
           ${subtitle ? `<div class="sub">${escapeHtml(subtitle)}</div>` : ""}
           ${summaryHtml || ""}
@@ -233,17 +549,12 @@ function renderTimeline() {
       selectedSeq = Number(node.dataset.seq);
       const ev = timelineEvents.find((e) => e.seq === selectedSeq);
       if (ev?.content) {
-        $("final-result").textContent = ev.content;
+        setResultText(ev.content);
         switchDeliveryTab("result");
       }
       renderTimeline();
-      const el = box.querySelector(`[data-seq="${selectedSeq}"]`);
-      el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     });
   });
-
-  const last = box.querySelector(".t-node:last-child");
-  last?.scrollIntoView({ behavior: "smooth", block: "end" });
 }
 
 function appendEvents(events) {
@@ -251,6 +562,7 @@ function appendEvents(events) {
   for (const event of events) {
     if (renderedSeq.has(event.seq)) continue;
     renderedSeq.add(event.seq);
+    if (event.event_type.startsWith("response_")) continue;
     timelineEvents.push(event);
     changed = true;
   }
@@ -281,6 +593,23 @@ function setDeliveryEmpty(empty) {
   const shell = $("preview-shell");
   if (emptyEl) emptyEl.classList.toggle("hidden", !empty);
   if (shell) shell.classList.toggle("hidden", empty);
+}
+
+function setResultEmpty(empty) {
+  $("result-empty").classList.toggle("hidden", !empty);
+  $("final-result").classList.toggle("hidden", empty);
+}
+
+function setResultText(text) {
+  const value = (text || "").trim();
+  if (!value || value === "执行中…" || value === "等待处理…") {
+    if (!activeTaskId) {
+      setResultEmpty(true);
+      return;
+    }
+  }
+  setResultEmpty(false);
+  $("final-result").innerHTML = WorkspaceChat.markdown(text || "处理中…");
 }
 
 async function previewArtifact(id, name) {
@@ -337,11 +666,9 @@ function renderArtifacts(artifacts) {
     $("preview-open").hidden = true;
     $("preview-frame-wrap").classList.add("hidden");
     $("artifact-preview").classList.add("hidden");
-    $("artifact-preview").textContent = "";
     return;
   }
   setDeliveryEmpty(false);
-  // Deduplicate by name (keep latest)
   const byName = new Map();
   for (const a of artifacts) byName.set(a.name, a);
   const unique = [...byName.values()];
@@ -367,28 +694,27 @@ function switchDeliveryTab(tab) {
   $("tab-result").classList.toggle("hidden", tab !== "result");
 }
 
-function renderRuntimeBanner() {
-  const banner = $("runtime-banner");
+function renderReadyBanner() {
+  const banner = $("ready-banner");
   if (!runtimeSettings) {
     banner.hidden = true;
     return;
   }
-  const mode = runtimeSettings.executor_mode;
-  if (mode === "demo") {
+  if (runtimeSettings.executor_mode === "demo") {
     banner.hidden = false;
-    banner.className = "runtime-banner warn";
-    banner.textContent = "当前为演示模式（EXECUTOR_MODE=demo）：编排写死，不调用 LLM。企业运行请改为 auto/llm 并配置模型。";
+    banner.className = "ready-banner warn";
+    banner.textContent = "当前为演示编排：流程固定，不会真实调用模型。";
     return;
   }
   if (!runtimeSettings.has_model) {
     banner.hidden = false;
-    banner.className = "runtime-banner error";
-    banner.textContent = "尚未配置模型：请到「设置」添加 OpenAI 兼容模型后再启动；否则任务会失败。临时演示可设 EXECUTOR_MODE=demo。";
+    banner.className = "ready-banner error";
+    banner.textContent = "尚未配置模型服务，请到「设置」添加后再开始。";
     return;
   }
   banner.hidden = false;
-  banner.className = "runtime-banner info";
-  banner.textContent = `运行模式 ${mode.toUpperCase()} · 已启用 ${runtimeSettings.model_count} 个模型 · 将真实调用 LLM`;
+  banner.className = "ready-banner ok";
+  banner.textContent = `已就绪 · ${runtimeSettings.model_count} 个模型可用`;
 }
 
 function renderApproval(approvals) {
@@ -402,7 +728,7 @@ function renderApproval(approvals) {
   const item = pending[0];
   banner.hidden = false;
   banner.innerHTML = `
-    <div><b>需要审批：${escapeHtml(item.tool_name)}</b><div class="hint">${escapeHtml(item.reason || "")}</div></div>
+    <div><b>需要确认：${escapeHtml(toolLabel(item.tool_name))}</b><div class="hint">${escapeHtml(item.reason || "")}</div></div>
     <div class="actions">
       <button class="ghost danger" data-decide="0" data-id="${escapeHtml(item.id)}">拒绝</button>
       <button class="primary" data-decide="1" data-id="${escapeHtml(item.id)}">批准</button>
@@ -416,7 +742,8 @@ function renderApproval(approvals) {
 
 function updateActionButtons(status) {
   $("stop-btn").hidden = !["pending", "queued", "running", "waiting_approval"].includes(status);
-  $("retry-btn").hidden = !["failed", "timed_out"].includes(status);
+  $("retry-btn").hidden = !["failed", "timed_out", "completed", "cancelled"].includes(status);
+  $("retry-btn").textContent = ["failed", "timed_out"].includes(status) ? "重试" : "再执行";
 }
 
 function closeStream() {
@@ -426,67 +753,161 @@ function closeStream() {
   }
 }
 
+function renderTaskRail() {
+  if (!tasks.length) {
+    $("task-rail").innerHTML = '<div class="empty">还没有工作记录<br>从中间发起第一项即可</div>';
+    return;
+  }
+  $("task-rail").innerHTML = tasks.map((task) => `
+    <div class="task-chip ${task.id === activeTaskId ? "active" : ""}" data-open="${escapeHtml(task.id)}">
+      <div class="row-top">
+        <b>${escapeHtml(task.name)}</b>
+        <span class="id">${escapeHtml(shortId(task.id))}</span>
+      </div>
+      <small>${escapeHtml(agentLabel(task.agent))} · ${formatTime(task.updated_at)}</small>
+      <div class="row-bottom">
+        <span class="pill ${task.status}">${statusText[task.status] || task.status}</span>
+        <div class="chip-actions">
+          <button class="ghost tiny" type="button" data-rerun="${escapeHtml(task.id)}" title="再执行一次">再执行</button>
+          <button class="ghost tiny" type="button" data-schedule="${escapeHtml(task.id)}" title="设为定时">定时</button>
+        </div>
+      </div>
+    </div>
+  `).join("");
+  $("task-rail").querySelectorAll("[data-open]").forEach((chip) => {
+    chip.addEventListener("click", (e) => {
+      if (e.target.closest("[data-rerun], [data-schedule]")) return;
+      openTask(chip.dataset.open);
+    });
+  });
+  $("task-rail").querySelectorAll("[data-rerun]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      rerunTask(btn.dataset.rerun).catch((err) => alert(err.message));
+    });
+  });
+  $("task-rail").querySelectorAll("[data-schedule]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openScheduleFromTask(btn.dataset.schedule);
+    });
+  });
+}
+
+async function rerunTask(taskId) {
+  const task = await api(`/api/tasks/${encodeURIComponent(taskId)}/rerun`, { method: "POST" });
+  await loadTasks();
+  switchView("run");
+  await openTask(task.id);
+}
+
+function openScheduleFromTask(taskId) {
+  const task = tasks.find((t) => t.id === taskId);
+  if (!task) return;
+  $("sft-task-id").value = task.id;
+  $("sft-name").value = `定时 · ${task.name}`.slice(0, 120);
+  $("sft-task-name").value = task.name;
+  $("sft-desc").value = task.description || "";
+  $("sft-agent").value = task.agent;
+  $("sft-cron").value = "0 9 * * *";
+  $("schedule-from-task-dialog").showModal();
+}
+
+function renderStats(stats) {
+  $("run-stats").innerHTML = `
+    <div class="stat"><span>进行中</span><b>${(stats.running || 0) + (stats.waiting_approval || 0)}</b></div>
+    <div class="stat"><span>已完成</span><b>${stats.completed || 0}</b></div>
+    <div class="stat"><span>未成功</span><b>${stats.failed || 0}</b></div>
+    <div class="stat"><span>全部</span><b>${stats.total || 0}</b></div>`;
+}
+
 async function openTask(taskId) {
+  const openVersion = ++taskOpenVersion;
   activeTaskId = taskId;
   renderedSeq = new Set();
   timelineEvents = [];
   laneColorMap = {};
   selectedSeq = null;
-  $("timeline").innerHTML = '<div class="empty">加载时间线…</div>';
+  showSession();
+  $("progress-feed").innerHTML = '<div class="empty">加载进度…</div>';
+  $("timeline").innerHTML = "";
   activeArtifactId = null;
   setDeliveryEmpty(true);
   $("preview-download").hidden = true;
   $("preview-open").hidden = true;
   $("hitl-box").hidden = true;
   $("hitl-input").value = "";
-  switchDeliveryTab("artifacts");
+  switchDeliveryTab("result");
   renderTaskRail();
   closeStream();
 
   const detail = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
+  if (activeTaskId !== taskId || openVersion !== taskOpenVersion) return;
+  WorkspaceChat.reset(detail);
+  if (!["completed", "failed", "cancelled", "timed_out"].includes(detail.status)) {
+    const responseEvents = (detail.events || []).filter(e => e.event_type.startsWith("response_") && !e.payload?.child);
+    const start = responseEvents.map(e => e.event_type).lastIndexOf("response_start");
+    if (start >= 0) responseEvents.slice(start).forEach(e => WorkspaceChat.event(e));
+  }
+  WorkspaceChat.state(statusText[detail.status] || detail.status);
   $("active-title").textContent = detail.name;
-  $("active-meta").textContent = `${detail.agent} · ${statusText[detail.status] || detail.status} · ${shortId(detail.id)}`;
+  $("active-meta").textContent = `${agentLabel(detail.agent)} · ${statusText[detail.status] || detail.status}`;
   if (detail.error_message) {
-    $("final-result").textContent = detail.error_message;
+    setResultText(detail.error_message);
     switchDeliveryTab("result");
   } else {
-    $("final-result").textContent = detail.result || "执行中…";
+    setResultText(detail.result || (["completed"].includes(detail.status) ? "已完成" : "处理中…"));
   }
   appendEvents(detail.events || []);
   renderArtifacts(detail.artifacts || []);
   renderApproval(detail.approvals || []);
   updateActionButtons(detail.status);
+  loadComments(taskId).catch(console.error);
+  if ($("share-link-box")) {
+    $("share-link-box").hidden = true;
+    $("share-link-box").textContent = "";
+  }
 
   if (["completed", "failed", "cancelled", "timed_out"].includes(detail.status)) return;
 
   const token = encodeURIComponent(getApiToken());
   eventSource = new EventSource(
-    `/api/tasks/${encodeURIComponent(taskId)}/stream?access_token=${token}`
+    `/api/tasks/${encodeURIComponent(taskId)}/stream?access_token=${token}&after_seq=${Math.max(0, ...renderedSeq)}`
   );
   eventSource.addEventListener("timeline", (msg) => {
+    if (activeTaskId !== taskId || openVersion !== taskOpenVersion) return;
     const event = JSON.parse(msg.data);
+    if (renderedSeq.has(event.seq)) return;
+    WorkspaceChat.event(event);
+    if (event.event_type.startsWith("response_")) {
+      renderedSeq.add(event.seq);
+      return;
+    }
     if (event.event_type === "thought_delta") {
       const cur = $("final-result").textContent || "";
-      if (cur === "执行中…" || cur.startsWith("流式：")) {
-        const base = cur.startsWith("流式：") ? cur.slice(3) : "";
-        $("final-result").textContent = "流式：" + (base + (event.content || "")).slice(-4000);
+      if (cur === "处理中…" || cur.startsWith("实时：")) {
+        const base = cur.startsWith("实时：") ? cur.slice(3) : "";
+        setResultText("实时：" + (base + (event.content || "")).slice(-4000));
       }
       return;
     }
     appendEvents([event]);
     if (event.payload?.hitl && event.event_type === "approval") {
       $("hitl-box").hidden = false;
-      $("hitl-question").textContent = event.content || "Agent 需要你的回复";
+      $("hitl-question").textContent = event.content || "助手需要你的回复";
     }
   });
   eventSource.addEventListener("status", (msg) => {
+    if (activeTaskId !== taskId || openVersion !== taskOpenVersion) return;
     const data = JSON.parse(msg.data);
-    $("active-meta").textContent = `${detail.agent} · ${statusText[data.status] || data.status}`;
+    WorkspaceChat.update(data);
+    WorkspaceChat.state(data.status === "waiting_approval" ? "等待你的回复或批准，请在下方操作" : (statusText[data.status] || data.status));
+    $("active-meta").textContent = `${agentLabel(detail.agent)} · ${statusText[data.status] || data.status}`;
     if (data.error_message && !data.result) {
-      $("final-result").textContent = data.error_message;
+      setResultText(data.error_message);
       if (["failed", "timed_out"].includes(data.status)) switchDeliveryTab("result");
     } else if (data.result) {
-      $("final-result").textContent = data.result;
+      setResultText(data.result);
     }
     renderArtifacts(data.artifacts || []);
     renderApproval(data.approvals || []);
@@ -494,14 +915,25 @@ async function openTask(taskId) {
     const local = tasks.find((t) => t.id === taskId);
     if (local) local.status = data.status;
     renderTaskRail();
+    renderProgress();
   });
   eventSource.addEventListener("done", () => {
+    if (activeTaskId !== taskId || openVersion !== taskOpenVersion) return;
     closeStream();
     loadTasks().catch(console.error);
+    api(`/api/tasks/${encodeURIComponent(taskId)}`).then(data => {
+      if (activeTaskId === taskId) WorkspaceChat.update(data);
+    }).catch(console.error);
   });
+  eventSource.onopen = () => { $("connection-state").textContent = "服务在线"; };
   eventSource.onerror = () => {
-    /* browser will retry; ignore transient */
+    $("connection-state").textContent = "连接中断，正在重连";
+    WorkspaceChat.state("连接中断，正在恢复。已发送的消息会保留，请勿重复发送。");
   };
+  eventSource.addEventListener("stalled", () => {
+    closeStream();
+    WorkspaceChat.state("长时间未收到进展，已断开等待。可刷新记录或停止任务。");
+  });
 }
 
 async function loadTasks() {
@@ -509,7 +941,21 @@ async function loadTasks() {
   tasks = data.items;
   renderTaskRail();
   renderStats(data.stats);
-  $("connection-state").textContent = "Runtime 在线";
+  $("connection-state").textContent = "服务在线";
+  if (activeTaskId && eventSource) {
+    const current = tasks.find(t => t.id === activeTaskId);
+    if (current && ["completed", "failed", "cancelled", "timed_out"].includes(current.status)) {
+      const taskId = activeTaskId;
+      closeStream();
+      const detail = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
+      if (activeTaskId === taskId) {
+        WorkspaceChat.update(detail);
+        WorkspaceChat.state(statusText[detail.status] || detail.status);
+        $("active-meta").textContent = `${agentLabel(detail.agent)} · ${statusText[detail.status] || detail.status}`;
+        updateActionButtons(detail.status);
+      }
+    }
+  }
   if (activeTaskId && !eventSource) {
     const current = tasks.find((t) => t.id === activeTaskId);
     if (current && !["completed", "failed", "cancelled", "timed_out"].includes(current.status)) {
@@ -528,11 +974,27 @@ async function loadCatalog() {
   renderModels();
 }
 
+async function loadSkills() {
+  try {
+    skills = await api("/api/skills");
+  } catch {
+    skills = [];
+  }
+  $("skills-list").innerHTML = skills.map((s) => `
+    <div class="manage-item">
+      <div>
+        <b>${escapeHtml(s.name)}</b>
+        <small>${escapeHtml(s.summary || s.id)}</small>
+      </div>
+    </div>
+  `).join("") || '<div class="empty">暂无技能包。可在 skills/ 目录添加 SKILL.md。</div>';
+}
+
 function renderAgents() {
   $("agent-manage-list").innerHTML = agents.map((agent) => `
     <div class="manage-item">
       <div>
-        <b>${escapeHtml(agent.name)}</b>
+        <b>${escapeHtml(agentLabel(agent.name))}</b>
         <small>${escapeHtml(agent.description || "")}</small>
         <small>工具：${(agent.tool_allowlist || []).join(", ") || "全部启用工具"}</small>
       </div>
@@ -540,13 +1002,13 @@ function renderAgents() {
         <button class="ghost" data-edit-agent="${escapeHtml(agent.id)}">编辑</button>
         <button class="ghost danger" data-del-agent="${escapeHtml(agent.id)}">删除</button>
       </div>
-    </div>`).join("") || '<div class="empty">暂无 Agent</div>';
+    </div>`).join("") || '<div class="empty">暂无助手</div>';
   $("agent-manage-list").querySelectorAll("[data-edit-agent]").forEach((btn) => {
     btn.addEventListener("click", () => openAgentDialog(agents.find((a) => a.id === btn.dataset.editAgent)));
   });
   $("agent-manage-list").querySelectorAll("[data-del-agent]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (!confirm("删除该 Agent？")) return;
+      if (!confirm("删除该助手？")) return;
       await api(`/api/agents/${btn.dataset.delAgent}`, { method: "DELETE" });
       await loadCatalog();
     });
@@ -557,7 +1019,7 @@ function renderTools() {
   $("tool-manage-list").innerHTML = tools.map((tool) => `
     <div class="manage-item">
       <div>
-        <b>${escapeHtml(tool.name)}</b>
+        <b>${escapeHtml(toolLabel(tool.name))}</b>
         <small>${escapeHtml(tool.description || "")}</small>
         <small>${escapeHtml(tool.kind)} · ${escapeHtml(tool.risk_level)} · ${tool.enabled ? "启用" : "停用"}</small>
       </div>
@@ -590,7 +1052,7 @@ function renderModels() {
         <button class="ghost" data-edit-model="${escapeHtml(model.id)}">编辑</button>
         <button class="ghost danger" data-del-model="${escapeHtml(model.id)}">删除</button>
       </div>
-    </div>`).join("") || '<div class="empty">添加 OpenAI 兼容模型后即可进入真实 Agent Loop</div>';
+    </div>`).join("") || '<div class="empty">添加模型服务后即可开始真实处理</div>';
   $("model-list").querySelectorAll("[data-edit-model]").forEach((btn) => {
     btn.addEventListener("click", () => openModelDialog(models.find((m) => m.id === btn.dataset.editModel)));
   });
@@ -606,15 +1068,175 @@ function renderModels() {
 async function loadSettingsInfo() {
   const settings = await api("/api/settings");
   runtimeSettings = settings;
-  renderRuntimeBanner();
+  renderReadyBanner();
   $("settings-info").innerHTML = `
     <div><span>版本</span><b>${escapeHtml(settings.app_version)}</b></div>
     <div><span>环境</span><b>${escapeHtml(settings.app_env)}</b></div>
-    <div><span>数据库</span><b>${escapeHtml(settings.db_dialect)}</b></div>
-    <div><span>执行模式</span><b>${escapeHtml(settings.executor_mode)}</b></div>
-    <div><span>模型</span><b>${settings.has_model ? settings.model_count + " 个已启用" : "未配置"}</b></div>
-    <div><span>超时</span><b>${settings.task_timeout_sec}s</b></div>
-    <div><span>最大步数</span><b>${settings.agent_max_steps}</b></div>`;
+    <div><span>数据存储</span><b>${escapeHtml(settings.db_dialect)}</b></div>
+    <div><span>处理模式</span><b>${escapeHtml(settings.executor_mode === "demo" ? "演示" : "自动")}</b></div>
+    <div><span>模型服务</span><b>${settings.has_model ? settings.model_count + " 个可用" : "未配置"}</b></div>
+    <div><span>超时</span><b>${settings.task_timeout_sec}s</b></div>`;
+}
+
+async function loadDashboard() {
+  const data = await api("/api/dashboard");
+  const thr = getThresholds();
+  const q = data.queue || {};
+  const h = data.health || {};
+  const u = data.usage || {};
+
+  const alerts = [];
+  if (!h.db_ok) alerts.push({ tone: "error", text: "数据库异常，服务处于降级状态。" });
+  if (!h.has_model) alerts.push({ tone: "warn", text: "尚未配置模型，真实任务可能失败。" });
+  if (h.executor_mode === "demo") alerts.push({ tone: "warn", text: "当前为演示模式，不会真实调用模型。" });
+  if (!h.scheduler_enabled) alerts.push({ tone: "warn", text: "定时调度已关闭。" });
+  if (q.success_rate != null && q.success_rate < (100 - thr.fail_rate_warn) && q.total >= 5) {
+    alerts.push({ tone: "warn", text: `成功率偏低（${q.success_rate}%），请检查失败任务。` });
+  }
+  if ((q.pending || 0) >= thr.pending_queue_warn) {
+    alerts.push({ tone: "warn", text: `排队积压 ${q.pending}，超过阈值 ${thr.pending_queue_warn}。` });
+  }
+  if ((q.pending_approvals || 0) >= thr.approval_warn) {
+    alerts.push({
+      tone: "warn",
+      text: `有 ${q.pending_approvals} 项待确认审批。`,
+      action: "approvals"
+    });
+  }
+  if (!alerts.length) alerts.push({ tone: "ok", text: "系统运行正常。" });
+
+  $("dash-alerts").innerHTML = alerts.map((a) =>
+    `<div class="dash-alert ${a.tone}" ${a.action === "approvals" ? 'data-goto-approvals style="cursor:pointer"' : ""}>${escapeHtml(a.text)}${a.action === "approvals" ? " → 去处理" : ""}</div>`
+  ).join("");
+
+  $("dash-kpis").innerHTML = `
+    <div class="kpi-card"><span>进行中</span><b>${q.running || 0}</b><small>排队 ${q.pending || 0}</small></div>
+    <div class="kpi-card"><span>成功率</span><b>${q.success_rate == null ? "—" : q.success_rate + "%"}</b><small>完成 ${q.completed || 0} / 失败 ${q.failed || 0}</small></div>
+    <div class="kpi-card"><span>模型调用</span><b>${u.llm_calls || 0}</b><small>Token ${(u.prompt_tokens || 0) + (u.completion_tokens || 0)}</small></div>
+    <div class="kpi-card"><span>定时启用</span><b>${(data.schedules || {}).enabled || 0}</b><small>共 ${(data.schedules || {}).total || 0} 条 · 待审批 ${q.pending_approvals || 0}</small></div>`;
+  renderResources("dash-resources", data.resources);
+
+  $("dash-alerts").querySelectorAll("[data-goto-approvals]").forEach((el) => {
+    el.addEventListener("click", () => switchView("approvals"));
+  });
+
+  const healthItems = [
+    { name: "API 服务", ok: true, detail: `v${h.version || ""} · ${h.env || ""}` },
+    { name: "数据库", ok: !!h.db_ok, detail: h.db_ok ? "连接正常" : (h.db_error || "异常") },
+    { name: "模型服务", ok: !!h.has_model, detail: h.has_model ? `${h.model_count} 个可用` : "未配置" },
+    { name: "定时调度", ok: !!h.scheduler_enabled, detail: h.scheduler_enabled ? "已启用" : "已关闭" },
+    { name: "执行模式", ok: h.executor_mode !== "demo", detail: h.executor_mode || "—" }
+  ];
+  $("dash-health").innerHTML = healthItems.map((item) => `
+    <div class="health-item">
+      <span class="dot ${item.ok ? "ok" : "bad"}"></span>
+      <div class="meta"><b>${escapeHtml(item.name)}</b><small>${escapeHtml(item.detail)}</small></div>
+    </div>`).join("");
+
+  const schedItems = (data.schedules || {}).items || [];
+  $("dash-schedules").innerHTML = schedItems.map((s) => `
+    <div class="manage-item">
+      <div>
+        <b>${escapeHtml(s.name)}</b>
+        <small>${escapeHtml(cronLabel(s.cron))} · ${escapeHtml(agentLabel(s.agent))}</small>
+        <small>上次：${s.last_run_at ? escapeHtml(formatDateTime(s.last_run_at)) : "尚未执行"}</small>
+      </div>
+    </div>
+  `).join("") || '<div class="empty">暂无启用中的定时</div>';
+
+  $("dash-recent").innerHTML = (data.recent_tasks || []).map((t) => `
+    <div class="manage-item">
+      <div>
+        <b>${escapeHtml(t.name)}</b>
+        <small>${escapeHtml(agentLabel(t.agent))} · ${escapeHtml(statusText[t.status] || t.status)}</small>
+      </div>
+      <div class="manage-actions">
+        <button class="ghost tiny" data-dash-open="${escapeHtml(t.id)}">打开</button>
+        <button class="ghost tiny" data-dash-rerun="${escapeHtml(t.id)}">再执行</button>
+      </div>
+    </div>
+  `).join("") || '<div class="empty">暂无任务</div>';
+
+  $("dash-recent").querySelectorAll("[data-dash-open]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      switchView("run");
+      openTask(btn.dataset.dashOpen).catch(console.error);
+    });
+  });
+  $("dash-recent").querySelectorAll("[data-dash-rerun]").forEach((btn) => {
+    btn.addEventListener("click", () => rerunTask(btn.dataset.dashRerun).catch((e) => alert(e.message)));
+  });
+}
+
+async function loadOps() {
+  const thr = getThresholds();
+  $("thresh-fail-rate").value = thr.fail_rate_warn;
+  $("thresh-pending").value = thr.pending_queue_warn;
+  $("thresh-approval").value = thr.approval_warn;
+
+  const [metrics, schedules, audit, monitor] = await Promise.all([
+    api("/api/metrics/json"),
+    api("/api/schedules"),
+    api("/api/audit?limit=40"),
+    api("/api/monitor")
+  ]);
+  const c = metrics.counters || {};
+  $("metrics-panel").innerHTML = `
+    <div><span>运行时长</span><b>${Math.round(metrics.uptime_sec || 0)}s</b></div>
+    <div><span>模型调用</span><b>${c.llm_calls || 0}</b></div>
+    <div><span>输入 Token</span><b>${c.llm_prompt_tokens || 0}</b></div>
+    <div><span>输出 Token</span><b>${c.llm_completion_tokens || 0}</b></div>`;
+
+  $("monitor-components").innerHTML = (monitor.components || []).map((item) => `
+    <div class="health-item">
+      <span class="dot ${item.ok ? "ok" : "bad"}"></span>
+      <div class="meta"><b>${escapeHtml(item.name)}</b><small>${escapeHtml(item.detail || "")}</small></div>
+    </div>`).join("");
+  renderResources("monitor-resources", monitor.resources);
+  $("monitor-hints").innerHTML = (monitor.hints || []).map((h) => `<li>${escapeHtml(h)}</li>`).join("");
+
+  $("schedule-list").innerHTML = schedules.map((s) => `
+    <div class="manage-item">
+      <div>
+        <b>${escapeHtml(s.name)}</b>
+        <small>${escapeHtml(cronLabel(s.cron))} · ${escapeHtml(s.cron)} · ${escapeHtml(agentLabel(s.agent))}</small>
+        <small>${s.enabled ? "启用中" : "已停用"} · 上次：${s.last_run_at ? escapeHtml(formatDateTime(s.last_run_at)) : "尚未执行"}</small>
+        <small>${escapeHtml(s.task_name || "")}</small>
+      </div>
+      <div class="manage-actions">
+        <button class="ghost" data-toggle-sched="${escapeHtml(s.id)}" data-enabled="${s.enabled ? "1" : "0"}">${s.enabled ? "停用" : "启用"}</button>
+        <button class="ghost danger" data-del-sched="${escapeHtml(s.id)}">删除</button>
+      </div>
+    </div>
+  `).join("") || '<div class="empty">还没有定时任务。可从历史任务点「定时」，或在上方新建。</div>';
+
+  $("schedule-list").querySelectorAll("[data-toggle-sched]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const enabled = btn.dataset.enabled !== "1";
+      await api(`/api/schedules/${btn.dataset.toggleSched}`, {
+        method: "PATCH",
+        body: JSON.stringify({ enabled })
+      });
+      await loadOps();
+    });
+  });
+  $("schedule-list").querySelectorAll("[data-del-sched]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!confirm("删除该定时任务？")) return;
+      await api(`/api/schedules/${btn.dataset.delSched}`, { method: "DELETE" });
+      await loadOps();
+    });
+  });
+
+  $("audit-list").innerHTML = audit.map((row) => `
+    <div class="manage-item">
+      <div>
+        <b>${escapeHtml(row.action)}</b>
+        <small>${escapeHtml(row.actor || "-")} · ${escapeHtml(row.role || "-")} · ${escapeHtml(row.resource || "")}</small>
+        <small>${escapeHtml(formatDateTime(row.created_at))} · ${escapeHtml(row.detail || "")}</small>
+      </div>
+    </div>
+  `).join("") || '<div class="empty">暂无审计记录</div>';
 }
 
 function openModelDialog(model) {
@@ -631,7 +1253,7 @@ function openModelDialog(model) {
 }
 
 function openAgentDialog(agent) {
-  $("agent-dialog-title").textContent = agent ? "编辑 Agent" : "新建 Agent";
+  $("agent-dialog-title").textContent = agent ? "编辑助手" : "新建助手";
   $("agent-id").value = agent?.id || "";
   $("agent-name").value = agent?.name || "";
   $("agent-desc").value = agent?.description || "";
@@ -658,20 +1280,31 @@ document.querySelectorAll(".delivery-tabs .tab").forEach((btn) => {
   btn.addEventListener("click", () => switchDeliveryTab(btn.dataset.tab));
 });
 
+document.querySelectorAll(".cap-tabs .tab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".cap-tabs .tab").forEach((t) => t.classList.toggle("active", t === btn));
+    ["skills", "agents", "tools"].forEach((name) => {
+      $("cap-" + name).classList.toggle("hidden", name !== btn.dataset.cap);
+    });
+  });
+});
+
 $("launch-btn").addEventListener("click", async () => {
   const name = $("goal-name").value.trim();
-  if (!name) return alert("请填写目标标题");
+  if (!name) return alert("请先填写要完成的目标");
   if (runtimeSettings && runtimeSettings.executor_mode !== "demo" && !runtimeSettings.has_model) {
-    if (!confirm("尚未配置模型，任务很可能失败。仍要启动？\n可先到「设置」添加模型，或把 EXECUTOR_MODE 设为 demo。")) {
-      return;
-    }
+    switchView("settings");
+    $("connection-state").textContent = "请先添加一个可用模型";
+    return;
   }
+  $("launch-btn").disabled = true;
   try {
     const task = await api("/api/tasks", {
       method: "POST",
       body: JSON.stringify({
         name,
         description: $("goal-desc").value.trim(),
+        execution_mode: $("execution-mode").value,
         agent: $("goal-agent").value
       })
     });
@@ -679,25 +1312,122 @@ $("launch-btn").addEventListener("click", async () => {
     $("goal-desc").value = "";
     await loadTasks();
     await openTask(task.id);
-    switchDeliveryTab("artifacts");
+    switchDeliveryTab("result");
   } catch (error) {
     alert(error.message);
+  } finally {
+    $("launch-btn").disabled = false;
   }
 });
 
 $("refresh-tasks").addEventListener("click", () => loadTasks().catch(console.error));
+$("back-welcome").addEventListener("click", () => showWelcome());
 $("stop-btn").addEventListener("click", async () => {
   if (!activeTaskId) return;
-  await api(`/api/tasks/${activeTaskId}/cancel`, { method: "POST" });
+  try {
+    WorkspaceChat.state("正在停止当前回答与工具执行…");
+    await api(`/api/tasks/${activeTaskId}/cancel`, { method: "POST" });
+  } catch (error) { WorkspaceChat.state(error.message); }
 });
 $("retry-btn").addEventListener("click", async () => {
   if (!activeTaskId) return;
-  await api(`/api/tasks/${activeTaskId}/retry`, { method: "POST" });
-  await openTask(activeTaskId);
+  const local = tasks.find((t) => t.id === activeTaskId);
+  try {
+    if (local && ["failed", "timed_out"].includes(local.status)) {
+      await api(`/api/tasks/${activeTaskId}/retry`, { method: "POST" });
+      await openTask(activeTaskId);
+    } else {
+      await rerunTask(activeTaskId);
+    }
+  } catch (err) {
+    alert(err.message);
+  }
 });
 
 document.querySelectorAll(".rail-btn").forEach((btn) => {
   btn.addEventListener("click", () => switchView(btn.dataset.view));
+});
+
+$("refresh-ops")?.addEventListener("click", () => loadOps().catch(console.error));
+$("refresh-dashboard")?.addEventListener("click", () => loadDashboard().catch(console.error));
+$("goto-workbench")?.addEventListener("click", () => switchView("run"));
+$("goto-run-from-dash")?.addEventListener("click", () => switchView("run"));
+$("goto-schedules")?.addEventListener("click", () => {
+  switchView("ops");
+  document.querySelector('.ops-tabs [data-ops="schedules"]')?.click();
+});
+
+document.querySelectorAll(".ops-tabs .tab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".ops-tabs .tab").forEach((t) => t.classList.toggle("active", t === btn));
+    ["schedules", "monitor", "audit"].forEach((name) => {
+      $("ops-" + name)?.classList.toggle("hidden", name !== btn.dataset.ops);
+    });
+  });
+});
+
+document.querySelectorAll("#cron-presets [data-cron], #sft-presets [data-cron]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const target = btn.closest("#sft-presets") ? $("sft-cron") : $("schedule-cron");
+    if (target) target.value = btn.dataset.cron;
+  });
+});
+
+$("save-thresholds")?.addEventListener("click", () => {
+  setThresholds({
+    fail_rate_warn: Number($("thresh-fail-rate").value || 20),
+    pending_queue_warn: Number($("thresh-pending").value || 10),
+    approval_warn: Number($("thresh-approval").value || 3)
+  });
+  alert("告警阈值已保存");
+});
+
+$("schedule-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const name = $("schedule-name").value.trim();
+    await api("/api/schedules", {
+      method: "POST",
+      body: JSON.stringify({
+        name,
+        cron: $("schedule-cron").value.trim() || "0 9 * * *",
+        agent: "Orchestrator",
+        task_name: ($("schedule-task-name").value.trim() || name),
+        task_description: $("schedule-desc").value.trim(),
+        enabled: true
+      })
+    });
+    $("schedule-name").value = "";
+    $("schedule-task-name").value = "";
+    $("schedule-desc").value = "";
+    await loadOps();
+  } catch (err) {
+    alert(err.message);
+  }
+});
+
+$("schedule-from-task-form")?.addEventListener("submit", async (event) => {
+  if (event.submitter?.value === "cancel") return;
+  event.preventDefault();
+  try {
+    await api("/api/schedules", {
+      method: "POST",
+      body: JSON.stringify({
+        name: $("sft-name").value.trim(),
+        cron: $("sft-cron").value.trim() || "0 9 * * *",
+        agent: $("sft-agent").value.trim() || "Orchestrator",
+        task_name: $("sft-task-name").value.trim(),
+        task_description: $("sft-desc").value.trim(),
+        enabled: true
+      })
+    });
+    $("schedule-from-task-dialog").close();
+    switchView("ops");
+    document.querySelector('.ops-tabs [data-ops="schedules"]')?.click();
+    await loadOps();
+  } catch (err) {
+    alert(err.message);
+  }
 });
 
 $("new-model-btn").addEventListener("click", () => openModelDialog(null));
@@ -725,6 +1455,7 @@ $("model-form").addEventListener("submit", async (event) => {
     }
     $("model-dialog").close();
     await loadCatalog();
+    await loadSettingsInfo();
   } catch (error) {
     alert(error.message);
   }
@@ -793,32 +1524,327 @@ $("hitl-send").addEventListener("click", async () => {
   }
 });
 
-$("api-token-input").value = getApiToken();
+async function loadComments(taskId) {
+  const list = $("comments-list");
+  if (!list || !taskId) return;
+  const items = await api(`/api/tasks/${encodeURIComponent(taskId)}/comments`);
+  list.innerHTML = items.map((c) => `
+    <div class="comment-item">
+      <small>${escapeHtml(c.author)} · ${escapeHtml(formatDateTime(c.created_at))}</small>
+      ${escapeHtml(c.body)}
+    </div>`).join("") || '<div class="empty">暂无备注</div>';
+}
+
+async function loadApprovals() {
+  const items = await api("/api/tasks/approvals/pending");
+  $("approvals-list").innerHTML = items.map((a) => `
+    <div class="manage-item">
+      <div>
+        <b>${escapeHtml(toolLabel(a.tool_name))}</b>
+        <small>任务 ${escapeHtml(shortId(a.task_id))} · ${escapeHtml(formatDateTime(a.created_at))}</small>
+        <small>${escapeHtml(a.reason || "")}</small>
+      </div>
+      <div class="manage-actions">
+        <button class="ghost" data-open-task="${escapeHtml(a.task_id)}">打开</button>
+        <button class="ghost danger" data-decide="0" data-id="${escapeHtml(a.id)}">拒绝</button>
+        <button class="primary" data-decide="1" data-id="${escapeHtml(a.id)}">批准</button>
+      </div>
+    </div>
+  `).join("") || '<div class="empty">没有待审批事项</div>';
+  $("approvals-list").querySelectorAll("[data-open-task]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      switchView("run");
+      openTask(btn.dataset.openTask).catch(console.error);
+    });
+  });
+  $("approvals-list").querySelectorAll("[data-decide]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await api(`/api/tasks/approvals/${btn.dataset.id}/decide?approve=${btn.dataset.decide === "1"}`, { method: "POST" });
+      await loadApprovals();
+    });
+  });
+}
+
+async function loadMemory(q = "") {
+  const query = q || ($("memory-query")?.value || "").trim();
+  const path = query ? `/api/memory?q=${encodeURIComponent(query)}` : "/api/memory";
+  const items = await api(path);
+  $("memory-list").innerHTML = items.map((m) => `
+    <div class="manage-item">
+      <div>
+        <b>${escapeHtml(m.title || "(无标题)")}</b>
+        <small>${escapeHtml((m.summary || "").slice(0, 240))}</small>
+        <small>${escapeHtml(formatDateTime(m.created_at))}${m.score != null ? ` · sim=${Number(m.score).toFixed(3)}` : ""}</small>
+      </div>
+      <div class="manage-actions">
+        <button class="ghost danger" data-del-mem="${escapeHtml(m.id)}">删除</button>
+      </div>
+    </div>
+  `).join("") || '<div class="empty">暂无记忆条目</div>';
+  $("memory-list").querySelectorAll("[data-del-mem]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!confirm("删除该记忆？")) return;
+      await api(`/api/memory/${btn.dataset.delMem}`, { method: "DELETE" });
+      await loadMemory();
+    });
+  });
+}
+
+async function loadEvals() {
+  const cases = await api("/api/evals/cases");
+  $("evals-list").innerHTML = cases.map((c) => `
+    <div class="manage-item">
+      <div>
+        <b>${escapeHtml(c.id || c.name)}</b>
+        <small>${escapeHtml(c.name)}</small>
+        <small>${escapeHtml(c.agent)} · ${escapeHtml(c.mode)} · 期望后缀：${escapeHtml((c.expect_artifacts_suffix || []).join(", ") || "任意产物")}</small>
+      </div>
+    </div>
+  `).join("") || '<div class="empty">没有评测用例</div>';
+}
+
+async function loadUsers() {
+  const list = $("users-list");
+  if (!list) return;
+  try {
+    const users = await api("/api/users");
+    list.innerHTML = users.map((u) => `
+      <div class="manage-item">
+        <div>
+          <b>${escapeHtml(u.username)}</b>
+          <small>${escapeHtml(u.role)} · ${u.enabled ? "启用" : "停用"}</small>
+        </div>
+      </div>`).join("");
+    $("users-panel")?.classList.remove("hidden");
+  } catch {
+    list.innerHTML = '<div class="empty">仅管理员可查看用户列表</div>';
+  }
+}
+
+async function refreshMe() {
+  try {
+    currentUser = await api("/api/auth/me");
+    $("current-user").textContent = `${currentUser.username} · ${currentUser.role}`;
+    $("logout-btn").hidden = currentUser.auth_type !== "session";
+    $("connection-state").textContent = "服务在线";
+  } catch {
+    currentUser = null;
+    $("current-user").textContent = "未登录";
+    $("logout-btn").hidden = true;
+  }
+}
+
+$("api-token-input").value = localStorage.getItem("aw_api_token") || "";
 $("save-api-token").addEventListener("click", async () => {
   setApiToken($("api-token-input").value.trim());
   try {
+    await refreshMe();
     await loadSettingsInfo();
     await loadCatalog();
     await loadTasks();
-    alert("Token 已保存");
+    showLogin(false);
+    switchView("run");
+    alert("服务 Token 已保存");
   } catch (error) {
-    alert("Token 已保存，但请求失败：" + error.message);
+    alert("已保存，但请求失败：" + error.message);
   }
+});
+
+$("login-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const err = $("login-error");
+  if (err) { err.hidden = true; err.textContent = ""; }
+  try {
+    const data = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username: $("login-username").value.trim(),
+        password: $("login-password").value
+      })
+    }).then(async (r) => {
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.detail || "登录失败");
+      return body;
+    });
+    setSessionToken(data.token);
+    $("login-password").value = "";
+    showLogin(false);
+    await refreshMe();
+    await loadSettingsInfo();
+    await loadCatalog();
+    await loadTasks();
+    switchView("run");
+  } catch (e) {
+    if (err) {
+      err.hidden = false;
+      err.textContent = e.message;
+    } else {
+      alert(e.message);
+    }
+  }
+});
+
+$("logout-btn")?.addEventListener("click", async () => {
+  try { await api("/api/auth/logout", { method: "POST" }); } catch {}
+  clearAuth();
+  currentUser = null;
+  showLogin(true);
+  $("current-user").textContent = "未登录";
+  $("logout-btn").hidden = true;
+});
+
+$("refresh-approvals")?.addEventListener("click", () => loadApprovals().catch(console.error));
+$("refresh-memory")?.addEventListener("click", () => loadMemory().catch(console.error));
+$("memory-search-btn")?.addEventListener("click", () => loadMemory().catch(console.error));
+$("memory-add-btn")?.addEventListener("click", async () => {
+  const title = $("memory-title").value.trim();
+  const summary = $("memory-summary").value.trim();
+  if (!title || !summary) return alert("请填写标题和摘要");
+  try {
+    await api("/api/memory", { method: "POST", body: JSON.stringify({ title, summary }) });
+    $("memory-title").value = "";
+    $("memory-summary").value = "";
+    await loadMemory();
+  } catch (e) {
+    alert(e.message);
+  }
+});
+$("refresh-evals")?.addEventListener("click", () => loadEvals().catch(console.error));
+$("run-evals-btn")?.addEventListener("click", async () => {
+  $("run-evals-btn").disabled = true;
+  $("eval-summary").innerHTML = '<div class="dash-alert warn">评测运行中…</div>';
+  try {
+    const result = await api("/api/evals/run", { method: "POST" });
+    $("eval-summary").innerHTML = `<div class="dash-alert ${result.ok ? "ok" : "warn"}">结果：${result.passed}/${result.total} 通过</div>`;
+    $("evals-list").innerHTML = (result.results || []).map((r) => `
+      <div class="manage-item">
+        <div>
+          <b>${r.ok ? "PASS" : "FAIL"} · ${escapeHtml(r.id || r.name || "")}</b>
+          <small>${escapeHtml((r.artifacts || []).join(", ") || "无产物")}</small>
+          ${r.error ? `<small>${escapeHtml(r.error)}</small>` : ""}
+        </div>
+      </div>`).join("");
+  } catch (e) {
+    $("eval-summary").innerHTML = `<div class="dash-alert error">${escapeHtml(e.message)}</div>`;
+  } finally {
+    $("run-evals-btn").disabled = false;
+  }
+});
+
+$("comment-send")?.addEventListener("click", async () => {
+  if (!activeTaskId) return;
+  const body = $("comment-input").value.trim();
+  if (!body) return;
+  try {
+    await api(`/api/tasks/${activeTaskId}/comments`, {
+      method: "POST",
+      body: JSON.stringify({ body })
+    });
+    $("comment-input").value = "";
+    await loadComments(activeTaskId);
+  } catch (e) {
+    alert(e.message);
+  }
+});
+
+$("share-task-btn")?.addEventListener("click", async () => {
+  if (!activeTaskId) return;
+  try {
+    const data = await api(`/api/tasks/${activeTaskId}/share`, {
+      method: "POST",
+      body: JSON.stringify({ days: 7 })
+    });
+    const url = location.origin + (data.url || `/share.html?token=${data.token}`);
+    $("share-link-box").hidden = false;
+    $("share-link-box").innerHTML = `分享链接（7 天有效）：<a href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(url)}</a>`;
+  } catch (e) {
+    alert(e.message);
+  }
+});
+
+$("user-create-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    await api("/api/users", {
+      method: "POST",
+      body: JSON.stringify({
+        username: $("new-username").value.trim(),
+        password: $("new-user-password").value,
+        role: $("new-user-role").value
+      })
+    });
+    $("new-username").value = "";
+    $("new-user-password").value = "";
+    await loadUsers();
+  } catch (e) {
+    alert(e.message);
+  }
+});
+
+renderTemplates();
+
+$("chat-composer").addEventListener("submit", async event => {
+  event.preventDefault();
+  const content = $("chat-input").value.trim(), taskId = activeTaskId;
+  if (!content || !taskId) return;
+  $("chat-send").disabled = true;
+  try {
+    await api(`/api/tasks/${encodeURIComponent(taskId)}/messages`, {
+      method: "POST", body: JSON.stringify({content})
+    });
+    $("chat-input").value = "";
+    $("hitl-box").hidden = true;
+    await loadTasks();
+    if (activeTaskId === taskId) await openTask(taskId);
+  } catch (error) { WorkspaceChat.state(error.message); }
+  finally { $("chat-send").disabled = false; $("chat-input").focus(); }
+});
+$("chat-input").addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    if (!$("chat-send").disabled) $("chat-composer").requestSubmit();
+  }
+});
+$("toggle-files").addEventListener("click", () => {
+  const open = $("view-run").classList.toggle("files-open");
+  $("toggle-files").setAttribute("aria-expanded", String(open));
+});
+$("close-files").addEventListener("click", () => {
+  $("view-run").classList.remove("files-open");
+  $("toggle-files").setAttribute("aria-expanded", "false");
 });
 
 (async function boot() {
   try {
     if (!getApiToken()) {
-      $("connection-state").textContent = "请先在设置填写 API Token";
-      switchView("settings");
+      showLogin(true);
+      $("connection-state").textContent = "请先登录";
       return;
+    }
+    try {
+      await refreshMe();
+      showLogin(false);
+    } catch {
+      clearAuth();
+      if (!localStorage.getItem("aw_api_token")) {
+        showLogin(true);
+        $("connection-state").textContent = "请先登录";
+        return;
+      }
     }
     await loadSettingsInfo();
     await loadCatalog();
     await loadTasks();
-    setInterval(() => loadTasks().catch(() => {}), 4000);
+    switchView("run");
+    setInterval(() => {
+      loadTasks().catch(() => {});
+      const dash = $("view-dashboard");
+      if (dash && !dash.classList.contains("hidden")) loadDashboard().catch(() => {});
+    }, 8000);
   } catch (error) {
-    $("connection-state").textContent = "后端离线或未授权";
+    $("connection-state").textContent = "服务离线或未授权";
+    showLogin(true);
     console.error(error);
   }
 })();

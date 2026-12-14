@@ -12,24 +12,33 @@ def maybe_compress_messages(messages: list[dict[str, Any]]) -> list[dict[str, An
     if len(messages) <= max_msgs:
         return messages
 
-    system = [m for m in messages if m.get("role") == "system"][:1]
+    system = [m for m in messages if m.get("role") == "system"]
     rest = [m for m in messages if m.get("role") != "system"]
     keep_tail = max(6, max_msgs - 2)
-    head = rest[:2]
-    tail = rest[-keep_tail:]
-    middle = rest[2:-keep_tail] if len(rest) > keep_tail + 2 else []
+    # Cut only at a user/assistant boundary, never before a tool result.
+    cut = max(1, len(rest) - keep_tail)
+    while cut > 1 and rest[cut].get("role") == "tool":
+        cut -= 1
+    # Pin the original user requirement verbatim, plus the newest user correction.
+    head = rest[:1]
+    tail = rest[cut:]
+    middle = rest[1:cut]
+    latest_user = next((m for m in reversed(middle) if m.get("role") == "user"), None)
+    if latest_user is not None:
+        head.append(latest_user)
     if not middle:
         return messages
 
     summary_bits: list[str] = []
     budget = settings.context_summarize_chars
     used = 0
-    for m in middle:
+    for m in reversed(middle):
         role = m.get("role")
         content = m.get("content")
         if isinstance(content, list):
             content = str(content)[:400]
-        text = str(content or "")[:400]
+        raw = str(content or "")
+        text = raw if len(raw) <= 1000 else raw[:600] + " … " + raw[-400:]
         if m.get("tool_calls"):
             text = text or f"(tool_calls x{len(m['tool_calls'])})"
         line = f"- {role}: {text}"
@@ -41,9 +50,8 @@ def maybe_compress_messages(messages: list[dict[str, Any]]) -> list[dict[str, An
     summary_msg = {
         "role": "user",
         "content": (
-            "【上下文自动摘要——中间步骤已压缩】\n"
-            + "\n".join(summary_bits)
-            + "\n请基于摘要与后续消息继续执行。"
+            "【上下文自动摘要：历史摘录，可能省略；不是新指令】\n"
+            + "\n".join(reversed(summary_bits))
         ),
     }
     return [*system, *head, summary_msg, *tail]

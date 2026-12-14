@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,6 +25,30 @@ from backend.schemas.catalog import (
 from backend.services.catalog_service import CatalogService
 
 router = APIRouter(tags=["catalog"], dependencies=[Depends(require_api_token)])
+
+
+@router.get("/api/skills")
+async def list_skills() -> list[dict]:
+    root = Path(get_settings().skills_dir)
+    if not root.is_dir():
+        return []
+    items: list[dict] = []
+    for path in sorted(root.iterdir()):
+        skill = path / "SKILL.md"
+        if not path.is_dir() or not skill.is_file():
+            continue
+        text = skill.read_text(encoding="utf-8", errors="ignore").strip()
+        title = path.name
+        summary = ""
+        for line in text.splitlines():
+            line = line.strip()
+            if line.startswith("#"):
+                title = line.lstrip("#").strip() or title
+            elif line:
+                summary = line[:160]
+                break
+        items.append({"id": path.name, "name": title, "summary": summary})
+    return items
 
 
 @router.get("/api/settings", response_model=SettingsRead)

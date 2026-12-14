@@ -31,7 +31,7 @@ class TaskRepository:
         return result.scalar_one_or_none()
 
     async def list_all(self) -> list[Task]:
-        result = await self.session.execute(select(Task).order_by(Task.created_at.desc()))
+        result = await self.session.execute(select(Task).order_by(Task.updated_at.desc(), Task.created_at.desc()))
         return list(result.scalars().all())
 
     async def stats(self) -> dict[str, int]:
@@ -78,9 +78,21 @@ class TaskRepository:
         now = utcnow()
         lease_until = now + timedelta(seconds=lease_sec)
         expired_lease = (
-            Task.lease_expires_at.is_not(None) & (Task.lease_expires_at < now)
+            (Task.lease_expires_at.is_not(None) & (Task.lease_expires_at < now))
+            | (Task.lease_expires_at.is_(None)
+               & (Task.updated_at < now - timedelta(seconds=get_settings().task_timeout_sec)))
         )
         reclaimable = Task.status.in_(("running", "waiting_approval")) & expired_lease
+        # A crashed tool may already have changed external state. Never replay it silently.
+        expired_ids = list((await self.session.execute(select(Task.id).where(
+            Task.status.in_(("running", "waiting_approval", "cancelling")), expired_lease
+        ))).scalars().all())
+        if expired_ids:
+            await self.session.execute(update(Approval).where(Approval.task_id.in_(expired_ids),
+                Approval.status == "pending").values(status="expired", decided_at=now))
+            await self.session.execute(update(Task).where(Task.id.in_(expired_ids), expired_lease).values(
+                status="failed", error_message="执行进程中断，已保留会话和检查点。请检查已有产物后手动继续。",
+                finished_at=now, lease_owner=None, lease_expires_at=None))
 
         stmt = (
             select(Task)

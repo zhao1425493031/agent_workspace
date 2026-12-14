@@ -7,8 +7,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from backend.api import catalog, health, ops, tasks
+from backend.api import auth, catalog, evals_api, health, memory, ops, tasks
 from backend.core.config import FRONTEND_DIR, get_settings
+from backend.core.logging_setup import setup_logging
 from backend.db.seed import seed_defaults
 from backend.db.session import close_db, get_session_factory, init_db
 from backend.runtime.scheduler import SchedulerLoop
@@ -16,6 +17,13 @@ from backend.workers.runner import TaskWorker
 
 get_settings.cache_clear()
 settings = get_settings()
+setup_logging(
+    log_dir=settings.log_dir,
+    level=settings.log_level,
+    max_bytes=settings.log_max_bytes,
+    backup_count=settings.log_backup_count,
+    retention_days=settings.log_retention_days,
+)
 worker = TaskWorker()
 scheduler = SchedulerLoop()
 
@@ -81,12 +89,21 @@ if settings.cors_origin_list != ["*"] or settings.app_env == "development":
     )
 
 app.include_router(health.router)
+app.include_router(auth.router)
 app.include_router(ops.router)
 app.include_router(tasks.router)
+app.include_router(tasks.share_router)
 app.include_router(catalog.router)
+app.include_router(memory.router)
+app.include_router(evals_api.router)
 app.mount("/assets", StaticFiles(directory=FRONTEND_DIR / "assets"), name="assets")
 
 
 @app.get("/")
 def index():
     return FileResponse(FRONTEND_DIR / "index.html")
+
+
+@app.get("/share.html")
+def share_page():
+    return FileResponse(FRONTEND_DIR / "share.html")

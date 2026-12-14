@@ -90,6 +90,133 @@ def extract_assistant_text(message: dict[str, Any]) -> str:
     return ""
 
 
+def _stringify_tool_arguments(value: Any) -> str:
+    if value is None:
+        return "{}"
+    if isinstance(value, str):
+        return value
+    try:
+        return json.dumps(value, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _coerce_tool_call(raw: Any, index: int = 0) -> dict[str, Any] | None:
+    """Normalize one tool_call into OpenAI chat.completions shape."""
+    if not isinstance(raw, dict):
+        return None
+
+    fn = raw.get("function")
+    if not isinstance(fn, dict):
+        fn = {}
+    name = str(fn.get("name") or raw.get("name") or "").strip()
+    if not name:
+        return None
+
+    arguments = fn.get("arguments")
+    if arguments is None:
+        arguments = raw.get("arguments")
+    call_id = str(raw.get("id") or f"call_{index}")
+    return {
+        "id": call_id,
+        "type": str(raw.get("type") or "function"),
+        "function": {
+            "name": name,
+            "arguments": _stringify_tool_arguments(arguments),
+        },
+    }
+
+
+def normalize_tool_calls(raw: Any) -> list[dict[str, Any]]:
+    """Accept standard / legacy / gateway-quirky tool_calls payloads."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return []
+        try:
+            raw = json.loads(text)
+        except json.JSONDecodeError:
+            return []
+    if isinstance(raw, dict):
+        # Single call object, or { "tool_calls": [...] }
+        if "tool_calls" in raw:
+            return normalize_tool_calls(raw.get("tool_calls"))
+        coerced = _coerce_tool_call(raw, 0)
+        return [coerced] if coerced else []
+    if not isinstance(raw, list):
+        return []
+
+    out: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw):
+        coerced = _coerce_tool_call(item, idx)
+        if coerced:
+            out.append(coerced)
+    return out
+
+
+def normalize_assistant_message(
+    message: dict[str, Any],
+    *,
+    choice: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Normalize gateway responses into a stable assistant message.
+
+    Custom OpenAI-compatible gateways sometimes:
+    - set finish_reason=tool_calls but omit message.tool_calls
+    - put tool_calls on the choice
+    - use legacy message.function_call
+    - return function.arguments as an object instead of a JSON string
+    """
+    if not isinstance(message, dict):
+        raise LLMError(f"模型 message 格式异常：{message}")
+
+    out = dict(message)
+    finish = ""
+    if choice and isinstance(choice, dict):
+        finish = str(choice.get("finish_reason") or "")
+    if not finish:
+        finish = str(out.get("_finish_reason") or out.get("finish_reason") or "")
+    if finish:
+        out["_finish_reason"] = finish
+
+    tool_calls = normalize_tool_calls(out.get("tool_calls"))
+    if not tool_calls and choice and isinstance(choice, dict):
+        tool_calls = normalize_tool_calls(choice.get("tool_calls"))
+    if not tool_calls:
+        legacy = out.get("function_call")
+        if isinstance(legacy, dict) and legacy.get("name"):
+            tool_calls = normalize_tool_calls(
+                {
+                    "id": "call_legacy_0",
+                    "type": "function",
+                    "function": legacy,
+                }
+            )
+    if tool_calls:
+        out["tool_calls"] = tool_calls
+    else:
+        out.pop("tool_calls", None)
+
+    return out
+
+
+def assistant_turn_is_empty(message: dict[str, Any]) -> bool:
+    return not extract_assistant_text(message) and not (message.get("tool_calls") or [])
+
+
+def describe_empty_tool_calls_error(message: dict[str, Any]) -> str:
+    finish = str(message.get("_finish_reason") or "")
+    keys = sorted(str(k) for k in message.keys() if not str(k).startswith("_"))
+    return (
+        "网关协议错误：finish_reason=tool_calls 但 message.tool_calls 为空。"
+        "请确认自建 gateway 在 choices[0].message.tool_calls 中返回 "
+        "[{id,type,function:{name,arguments}}]（arguments 为 JSON 字符串）。"
+        f" keys={keys} finish_reason={finish or 'unknown'}"
+    )
+
+
 def _resolve_temperature(temperature: float | None) -> float | None:
     """Bedrock-compatible gateways often reject temperature; default is omit."""
     settings = get_settings()
@@ -168,11 +295,16 @@ async def chat_completion(
                 message = choice["message"]
             except (KeyError, IndexError, TypeError) as exc:
                 raise LLMError(f"模型响应格式异常：{data}") from exc
-            if not isinstance(message, dict):
-                raise LLMError(f"模型 message 格式异常：{message}")
-            if isinstance(choice, dict) and choice.get("finish_reason"):
-                message.setdefault("_finish_reason", choice.get("finish_reason"))
-            return message
+            if not isinstance(choice, dict):
+                raise LLMError(f"模型 choice 格式异常：{choice}")
+            normalized = normalize_assistant_message(message, choice=choice)
+            # Protocol failure: model claimed tool use but gateway dropped the payload.
+            if (
+                str(normalized.get("_finish_reason") or "") == "tool_calls"
+                and not (normalized.get("tool_calls") or [])
+            ):
+                raise LLMError(describe_empty_tool_calls_error(normalized))
+            return normalized
 
         detail = response.text[:800]
 
@@ -247,6 +379,7 @@ async def chat_completion_stream(
     content_parts: list[str] = []
     tool_acc: dict[int, dict[str, Any]] = {}
     finish_reason = ""
+    saw_done = False
     usage_prompt = 0
     usage_completion = 0
 
@@ -273,6 +406,7 @@ async def chat_completion_stream(
                     else:
                         continue
                     if data_str == "[DONE]":
+                        saw_done = True
                         break
                     try:
                         chunk = json.loads(data_str)
@@ -313,6 +447,8 @@ async def chat_completion_stream(
                         if fn.get("arguments"):
                             slot["function"]["arguments"] += str(fn["arguments"])
     except Exception:
+        if content_parts or tool_acc:
+            raise LLMError("流式连接中断，已停止本轮，避免重复生成或工具执行。请继续对话或重试。")
         return await chat_completion(
             base_url=base_url,
             api_key=api_key,
@@ -323,6 +459,9 @@ async def chat_completion_stream(
             tools=tools,
             tool_choice=tool_choice,
         )
+
+    if (content_parts or tool_acc) and not finish_reason and not saw_done:
+        raise LLMError("流式响应缺少结束标记，已停止，避免把不完整内容当作完成。")
 
     from backend.runtime.metrics import observe_tokens
 
@@ -336,4 +475,21 @@ async def chat_completion_stream(
         message["tool_calls"] = [tool_acc[i] for i in sorted(tool_acc)]
     if finish_reason:
         message["_finish_reason"] = finish_reason
+    message = normalize_assistant_message(message)
+
+    # Stream succeeded with empty / broken tool payload → retry non-stream once.
+    if assistant_turn_is_empty(message) or (
+        str(message.get("_finish_reason") or "") == "tool_calls"
+        and not (message.get("tool_calls") or [])
+    ):
+        return await chat_completion(
+            base_url=base_url,
+            api_key=api_key,
+            model=model,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            tools=tools,
+            tool_choice=tool_choice,
+        )
     return message

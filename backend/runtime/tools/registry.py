@@ -256,8 +256,9 @@ def tool_risk(name: str) -> str:
 
 
 def _sandbox_root() -> Path:
+    from backend.runtime.workspace_scope import scoped_root
     settings = get_settings()
-    root = Path(settings.workspace_sandbox_dir)
+    root = scoped_root(Path(settings.workspace_sandbox_dir))
     root.mkdir(parents=True, exist_ok=True)
     return root.resolve()
 
@@ -278,6 +279,22 @@ async def _web_search(_task_id: str, args: dict[str, Any]) -> str:
     query = str(args.get("query", "")).strip()
     if not query:
         return "缺少 query"
+    # Ground time-sensitive searches (weather / "tomorrow") with today's date.
+    try:
+        from zoneinfo import ZoneInfo
+        from datetime import datetime as _dt
+
+        today = _dt.now(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m-%d")
+    except Exception:  # noqa: BLE001
+        from datetime import datetime as _dt
+
+        today = _dt.now().strftime("%Y-%m-%d")
+    q_lower = query.lower()
+    if today not in query and any(
+        k in query or k in q_lower
+        for k in ("天气", "気温", "気温", "forecast", "weather", "明天", "明日", "tomorrow")
+    ):
+        query = f"{query} {today}"
     limit = max(1, min(int(args.get("limit") or 5), 10))
     url = f"https://html.duckduckgo.com/html/?q={quote_plus(query)}"
     async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
@@ -301,6 +318,7 @@ async def _web_search(_task_id: str, args: dict[str, Any]) -> str:
         if idx < len(snippets):
             snippet = re.sub(r"<.*?>", "", snippets[idx]).strip()
         results.append(f"{idx + 1}. {clean_title}\n   {snippet}")
+    header = f"搜索「{query}」结果（查询锚定日期 {today}）：\n\n"
     if not results:
         api = f"https://api.duckduckgo.com/?q={quote_plus(query)}&format=json&no_html=1"
         async with httpx.AsyncClient(timeout=20.0) as client:
@@ -311,8 +329,8 @@ async def _web_search(_task_id: str, args: dict[str, Any]) -> str:
         for item in related[:limit]:
             if isinstance(item, dict) and item.get("Text"):
                 lines.append(f"- {item['Text']}")
-        return "\n".join(lines)
-    return f"搜索「{query}」结果：\n\n" + "\n\n".join(results)
+        return header + "\n".join(lines)
+    return header + "\n\n".join(results)
 
 
 async def _fetch_url(_task_id: str, args: dict[str, Any]) -> str:
@@ -369,7 +387,9 @@ async def _write_file(task_id: str, args: dict[str, Any]) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
     rel_posix = path.relative_to(_sandbox_root()).as_posix()
-    await save_artifact(task_id, rel_posix, content, guess_content_type(rel_posix))
+    from backend.runtime.workspace_scope import artifact_prefix
+    artifact_name = artifact_prefix.get() + rel_posix
+    await save_artifact(task_id, artifact_name, content, guess_content_type(rel_posix))
     return f"已写入沙箱文件：{rel_posix}（{len(content)} chars）"
 
 

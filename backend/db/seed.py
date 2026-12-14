@@ -9,16 +9,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.models.agent import Agent, Tool
 from backend.runtime.tools.registry import TOOL_DEFINITIONS, ensure_sandbox
+from backend.services.auth_service import ensure_admin_user
 
 DEFAULT_AGENTS = [
     {
         "name": "Orchestrator",
         "description": "多 Agent 编排与交接",
         "system_prompt": (
-            "你是 Orchestrator（调度器）。目标是拿到最终可下载产物，不是写计划给用户看。"
-            "页面/开发类任务：立刻调用 handoff_to_agent，agent_name=Developer Agent，"
-            "brief 写清要交付的文件（如 index.html）。"
-            "调研类：交给 Research Agent。禁止只说「现在交给…」而不调用工具；禁止询问用户确认。"
+            "你是通用工作助手。优先直接完成用户需求，简单问题直接回答。"
+            "复杂且可独立分工时才交接或并行，交接必须带上用户约束、证据与验收标准。"
+            "仅在用户要求文件时生成文件；缺少必要信息时提问。完成后清楚结束。"
         ),
         "sort_order": 0,
         "tool_allowlist": [
@@ -45,8 +45,8 @@ DEFAULT_AGENTS = [
         "description": "代码/页面开发与可下载交付",
         "system_prompt": (
             "你是 Developer Agent，负责把需求做成可下载文件。"
-            "接到主页/页面任务时：第一步就 write_file 写出完整可打开的 index.html"
-            "（单文件内含必要 CSS/JS 即可）。不要先写计划，不要询问确认，不要只回复 Markdown。"
+            "根据实际需求实现页面或代码。生成完整可运行文件，必要时使用工具验证。"
+            "解释类问题直接回答；不要把未测试的代码说成已验证。缺少必要信息可以提问。"
         ),
         "sort_order": 2,
         "tool_allowlist": [
@@ -144,3 +144,4 @@ async def seed_defaults(session: AsyncSession) -> None:
             row.risk_level = tool.get("risk_level", row.risk_level)
             row.updated_at = now
     await session.commit()
+    await ensure_admin_user(session)

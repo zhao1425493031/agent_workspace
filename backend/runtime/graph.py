@@ -43,6 +43,7 @@ async def spawn_agents(task_id: str, args: dict[str, Any]) -> tuple[bool, str]:
                 name or "Main Agent",
                 f"[并行子任务#{idx + 1}] {name}",
                 brief,
+                child=True,
             )
             return {"agent": name, "ok": True, "summary": (text or "")[:3000]}
         except Exception as exc:  # noqa: BLE001
@@ -63,4 +64,4 @@ async def spawn_agents(task_id: str, args: dict[str, Any]) -> tuple[bool, str]:
         payload={"results": [{"agent": r.get("agent"), "ok": r.get("ok")} for r in results]},
         log_level="success",
     )
-    return True, json.dumps(results, ensure_ascii=False)[:12000]
+    return all(r["ok"] for r in results) and bool(results), json.dumps(results, ensure_ascii=False)[:12000]

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -10,6 +11,7 @@ class TaskCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=5000)
     agent: str
+    execution_mode: Literal["auto", "chat", "task"] = "auto"
     image_urls: list[str] = Field(default_factory=list, max_length=5)
 
 
@@ -70,6 +72,7 @@ class TaskRead(BaseModel):
     name: str
     description: str
     agent: str
+    execution_mode: str = "auto"
     status: str
     result: str = ""
     error_message: str = ""
@@ -82,6 +85,7 @@ class TaskRead(BaseModel):
 
 
 class TaskDetail(TaskRead):
+    messages: list[dict[str, Any]] = Field(default_factory=list)
     logs: list[TaskLogRead] = Field(default_factory=list)
     events: list[TaskEventRead] = Field(default_factory=list)
     artifacts: list[ArtifactRead] = Field(default_factory=list)

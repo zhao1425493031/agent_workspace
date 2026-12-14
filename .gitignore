@@ -8,6 +8,8 @@ data/artifacts/
 data/workspace/**
 !data/workspace/README.md
 *.log
+logs/
+!logs/.gitkeep
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/

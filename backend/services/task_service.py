@@ -13,6 +13,7 @@ from backend.core.config import DATA_DIR, get_settings
 from backend.models.agent import Agent
 from backend.models.runtime import Approval, Artifact, TaskEvent
 from backend.models.task import Task
+from backend.models.hitl import TaskMessage
 from backend.repositories.task_repo import TaskRepository
 from backend.schemas.task import (
     ApprovalRead,
@@ -65,13 +66,13 @@ class TaskService:
             stats=TaskStats(**stats),
         )
 
-    async def get_task(self, task_id: str) -> TaskDetail:
-        task = await self.repo.get(task_id, with_logs=True)
+    async def get_task(self, task_id: str, *, after_seq: int = 0, include_logs: bool = True) -> TaskDetail:
+        task = await self.repo.get(task_id, with_logs=include_logs)
         if task is None:
             raise HTTPException(status_code=404, detail="任务不存在")
         events = (
             await self.session.execute(
-                select(TaskEvent).where(TaskEvent.task_id == task_id).order_by(TaskEvent.seq.asc())
+                select(TaskEvent).where(TaskEvent.task_id == task_id, TaskEvent.seq > after_seq).order_by(TaskEvent.seq.asc())
             )
         ).scalars().all()
         artifacts = (
@@ -85,9 +86,14 @@ class TaskService:
             )
         ).scalars().all()
         base = TaskRead.model_validate(task)
+        messages = (await self.session.execute(select(TaskMessage).where(
+            TaskMessage.task_id == task_id
+        ).order_by(TaskMessage.created_at, TaskMessage.id))).scalars().all()
         return TaskDetail(
             **base.model_dump(),
-            logs=[TaskLogRead.model_validate(x) for x in task.logs],
+            messages=[{"id": m.id, "role": m.role, "content": m.content,
+                       "created_at": m.created_at.isoformat()} for m in messages],
+            logs=[TaskLogRead.model_validate(x) for x in task.logs] if include_logs else [],
             events=[_event_read(x) for x in events],
             artifacts=[ArtifactRead.model_validate(x) for x in artifacts],
             approvals=[ApprovalRead.model_validate(x) for x in approvals],
@@ -112,6 +118,7 @@ class TaskService:
             name=name,
             description=payload.description.strip(),
             agent=payload.agent,
+            execution_mode=payload.execution_mode,
             status="pending",
             result="",
             error_message="",
@@ -123,6 +130,9 @@ class TaskService:
             updated_at=now,
         )
         await self.repo.create(task)
+        self.session.add(TaskMessage(id=str(uuid.uuid4()), task_id=task.id, role="user",
+            content=name + ("\n\n" + payload.description.strip() if payload.description.strip() else ""),
+            consumed=0, created_at=now))
         await self.repo.add_log(task.id, "任务已创建，等待 Agent Runtime 执行。")
         await self.session.commit()
         await self.session.refresh(task)
@@ -179,6 +189,26 @@ class TaskService:
         refreshed = await self.repo.get(task_id)
         assert refreshed is not None
         return TaskRead.model_validate(refreshed)
+
+    async def rerun_task(self, task_id: str) -> TaskRead:
+        """Clone a past task into a fresh pending run (keeps history intact)."""
+        task = await self.repo.get(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="任务不存在")
+        try:
+            images = json.loads(task.image_urls_json or "[]")
+            if not isinstance(images, list):
+                images = []
+        except json.JSONDecodeError:
+            images = []
+        payload = TaskCreate(
+            name=task.name,
+            description=task.description or "",
+            agent=task.agent,
+            execution_mode=task.execution_mode,
+            image_urls=[u for u in images if isinstance(u, str)][:5],
+        )
+        return await self.create_task(payload)
 
     async def list_events_after(self, task_id: str, after_seq: int = 0) -> list[TaskEventRead]:
         task = await self.repo.get(task_id)

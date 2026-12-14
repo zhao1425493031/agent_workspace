@@ -2,6 +2,7 @@ from backend.runtime.delivery import (
     forced_delivery_prompt,
     infer_delivery_kind,
     is_incomplete_turn,
+    is_qa_style_task,
 )
 
 
@@ -42,3 +43,16 @@ def test_forced_prompt_by_kind():
     assert "pages/index.html" in forced_delivery_prompt("x", "page")
     assert "reports/final.md" in forced_delivery_prompt("x", "doc")
     assert "src/main.py" in forced_delivery_prompt("x", "code")
+
+
+def test_qa_style_weather_task():
+    assert is_qa_style_task("明天东京的天气怎么样")
+    assert not is_qa_style_task("做一个 IT 公司官网主页")
+
+
+def test_qa_weather_answer_is_complete():
+    answer = (
+        "根据检索，东京明天（12月15日）多云转晴，最高约 12℃，最低约 5℃，"
+        "降水概率较低。出行建议携带薄外套。"
+    )
+    assert not is_incomplete_turn(answer, task_hint="明天东京的天气怎么样")

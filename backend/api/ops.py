@@ -6,19 +6,38 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.deps import get_db
 from backend.api.deps_auth import require_api_token
 from backend.core.config import get_settings
+from backend.db.session import get_session_factory
+from backend.models.agent import ModelConfig
 from backend.models.audit import AuditLog
+from backend.models.runtime import Approval
 from backend.models.schedule import Schedule
 from backend.models.task import Task
 from backend.repositories.task_repo import TaskRepository
 from backend.runtime.metrics import prometheus_text, snapshot
+from backend.runtime.resources import collect_resources
 
 router = APIRouter(tags=["ops"])
+
+
+def _schedule_dict(r: Schedule) -> dict:
+    return {
+        "id": r.id,
+        "name": r.name,
+        "cron": r.cron,
+        "agent": r.agent,
+        "task_name": r.task_name,
+        "task_description": r.task_description or "",
+        "enabled": bool(r.enabled),
+        "last_run_at": r.last_run_at.isoformat() if r.last_run_at else None,
+        "next_run_at": r.next_run_at.isoformat() if r.next_run_at else None,
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+    }
 
 
 @router.get("/api/metrics")
@@ -29,6 +48,159 @@ async def metrics():
 @router.get("/api/metrics/json", dependencies=[Depends(require_api_token)])
 async def metrics_json():
     return snapshot()
+
+
+@router.get("/api/dashboard", dependencies=[Depends(require_api_token)])
+async def dashboard(session: AsyncSession = Depends(get_db)):
+    settings = get_settings()
+    stats = await TaskRepository(session).stats()
+    metrics_snap = snapshot()
+    counters = metrics_snap.get("counters") or {}
+
+    model_count = int(
+        await session.scalar(
+            select(func.count()).select_from(ModelConfig).where(ModelConfig.enabled.is_(True))
+        )
+        or 0
+    )
+    schedule_total = int(await session.scalar(select(func.count()).select_from(Schedule)) or 0)
+    schedule_enabled = int(
+        await session.scalar(select(func.count()).select_from(Schedule).where(Schedule.enabled == 1))
+        or 0
+    )
+    pending_approvals = int(
+        await session.scalar(
+            select(func.count()).select_from(Approval).where(Approval.status == "pending")
+        )
+        or 0
+    )
+
+    db_ok = False
+    db_error = None
+    try:
+        await session.execute(text("SELECT 1"))
+        db_ok = True
+    except Exception as exc:  # noqa: BLE001
+        db_error = str(exc)
+
+    recent = (
+        await session.execute(select(Task).order_by(Task.updated_at.desc()).limit(8))
+    ).scalars().all()
+    schedules = (
+        await session.execute(
+            select(Schedule).where(Schedule.enabled == 1).order_by(Schedule.created_at.desc()).limit(5)
+        )
+    ).scalars().all()
+
+    total = int(stats.get("total") or 0)
+    completed = int(stats.get("completed") or 0)
+    failed = int(stats.get("failed") or 0)
+    success_rate = round((completed / total) * 100, 1) if total else None
+
+    return {
+        "health": {
+            "status": "ok" if db_ok else "degraded",
+            "version": settings.app_version,
+            "env": settings.app_env,
+            "executor_mode": settings.executor_mode,
+            "db_ok": db_ok,
+            "db_error": db_error,
+            "scheduler_enabled": settings.scheduler_enabled,
+            "has_model": model_count > 0,
+            "model_count": model_count,
+        },
+        "queue": {
+            "total": total,
+            "running": int(stats.get("running") or 0) + int(stats.get("waiting_approval") or 0),
+            "pending": int(stats.get("pending") or 0) + int(stats.get("queued") or 0),
+            "completed": completed,
+            "failed": failed,
+            "success_rate": success_rate,
+            "pending_approvals": pending_approvals,
+        },
+        "usage": {
+            "uptime_sec": metrics_snap.get("uptime_sec", 0),
+            "llm_calls": counters.get("llm_calls", 0),
+            "prompt_tokens": counters.get("llm_prompt_tokens", 0),
+            "completion_tokens": counters.get("llm_completion_tokens", 0),
+        },
+        "schedules": {
+            "total": schedule_total,
+            "enabled": schedule_enabled,
+            "items": [_schedule_dict(s) for s in schedules],
+        },
+        "recent_tasks": [
+            {
+                "id": t.id,
+                "name": t.name,
+                "status": t.status,
+                "agent": t.agent,
+                "updated_at": t.updated_at.isoformat() if t.updated_at else None,
+            }
+            for t in recent
+        ],
+        "resources": collect_resources(),
+    }
+
+
+@router.get("/api/monitor", dependencies=[Depends(require_api_token)])
+async def monitor():
+    settings = get_settings()
+    db_ok = False
+    db_error = None
+    try:
+        factory = get_session_factory()
+        async with factory() as session:
+            await session.execute(text("SELECT 1"))
+        db_ok = True
+    except Exception as exc:  # noqa: BLE001
+        db_error = str(exc)
+
+    snap = snapshot()
+    resources = collect_resources()
+    return {
+        "service": {
+            "name": "agent-workspace",
+            "version": settings.app_version,
+            "env": settings.app_env,
+            "status": "ok" if db_ok else "degraded",
+        },
+        "components": [
+            {"id": "api", "name": "API 服务", "ok": True, "detail": "进程在线"},
+            {
+                "id": "db",
+                "name": "数据库",
+                "ok": db_ok,
+                "detail": settings.db_dialect if db_ok else (db_error or "不可用"),
+            },
+            {
+                "id": "scheduler",
+                "name": "定时调度",
+                "ok": settings.scheduler_enabled,
+                "detail": f"轮询 {settings.scheduler_poll_sec}s"
+                if settings.scheduler_enabled
+                else "已关闭（SCHEDULER_ENABLED）",
+            },
+            {
+                "id": "executor",
+                "name": "执行模式",
+                "ok": settings.executor_mode != "demo",
+                "detail": settings.executor_mode,
+            },
+        ],
+        "resources": resources,
+        "thresholds": {
+            "fail_rate_warn": 20,
+            "pending_queue_warn": 10,
+            "approval_warn": 3,
+        },
+        "usage": snap,
+        "hints": [
+            "告警阈值可在前端「监控」页调整，并用于总览页提示。",
+            "定时任务依赖 SCHEDULER_ENABLED=true。",
+            "生产环境建议配置真实模型并关闭 demo 模式。",
+        ],
+    }
 
 
 @router.get("/api/audit", dependencies=[Depends(require_api_token)])
@@ -61,21 +233,19 @@ class ScheduleCreate(BaseModel):
     enabled: bool = True
 
 
+class ScheduleUpdate(BaseModel):
+    name: str | None = Field(default=None, max_length=120)
+    cron: str | None = Field(default=None, max_length=64)
+    agent: str | None = None
+    task_name: str | None = None
+    task_description: str | None = None
+    enabled: bool | None = None
+
+
 @router.get("/api/schedules", dependencies=[Depends(require_api_token)])
 async def list_schedules(session: AsyncSession = Depends(get_db)):
     rows = (await session.execute(select(Schedule).order_by(Schedule.created_at.desc()))).scalars().all()
-    return [
-        {
-            "id": r.id,
-            "name": r.name,
-            "cron": r.cron,
-            "agent": r.agent,
-            "task_name": r.task_name,
-            "enabled": bool(r.enabled),
-            "last_run_at": r.last_run_at.isoformat() if r.last_run_at else None,
-        }
-        for r in rows
-    ]
+    return [_schedule_dict(r) for r in rows]
 
 
 @router.post("/api/schedules", dependencies=[Depends(require_api_token)], status_code=201)
@@ -92,7 +262,41 @@ async def create_schedule(payload: ScheduleCreate, session: AsyncSession = Depen
     )
     session.add(row)
     await session.commit()
-    return {"id": row.id, "ok": True}
+    return _schedule_dict(row)
+
+
+@router.patch("/api/schedules/{schedule_id}", dependencies=[Depends(require_api_token)])
+async def update_schedule(
+    schedule_id: str, payload: ScheduleUpdate, session: AsyncSession = Depends(get_db)
+):
+    row = await session.get(Schedule, schedule_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="定时任务不存在")
+    if payload.name is not None:
+        row.name = payload.name.strip()
+    if payload.cron is not None:
+        row.cron = payload.cron.strip()
+    if payload.agent is not None:
+        row.agent = payload.agent.strip() or row.agent
+    if payload.task_name is not None:
+        row.task_name = payload.task_name.strip()
+    if payload.task_description is not None:
+        row.task_description = payload.task_description.strip()
+    if payload.enabled is not None:
+        row.enabled = 1 if payload.enabled else 0
+    await session.commit()
+    await session.refresh(row)
+    return _schedule_dict(row)
+
+
+@router.delete("/api/schedules/{schedule_id}", dependencies=[Depends(require_api_token)], status_code=204)
+async def delete_schedule(schedule_id: str, session: AsyncSession = Depends(get_db)):
+    row = await session.get(Schedule, schedule_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="定时任务不存在")
+    await session.delete(row)
+    await session.commit()
+    return None
 
 
 class WebhookTask(BaseModel):

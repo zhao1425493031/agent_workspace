@@ -66,6 +66,11 @@ NEW_MEMORY_COLUMNS: dict[str, dict[str, str]] = {
 }
 
 NEW_TASK_EXTRA_COLUMNS: dict[str, dict[str, str]] = {
+    "execution_mode": {
+        "sqlite": "VARCHAR(16) NOT NULL DEFAULT 'auto'",
+        "mysql": "VARCHAR(16) NOT NULL DEFAULT 'auto'",
+        "postgresql": "VARCHAR(16) NOT NULL DEFAULT 'auto'",
+    },
     "image_urls_json": {
         "sqlite": "TEXT NOT NULL DEFAULT '[]'",
         "mysql": "TEXT NOT NULL",
