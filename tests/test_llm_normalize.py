@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from backend.integrations.llm import (
@@ -6,6 +8,7 @@ from backend.integrations.llm import (
     describe_empty_tool_calls_error,
     normalize_assistant_message,
     normalize_tool_calls,
+    sanitize_messages_for_api,
 )
 
 
@@ -81,3 +84,43 @@ def test_empty_tool_calls_error_text():
 def test_normalize_rejects_non_dict_message():
     with pytest.raises(LLMError):
         normalize_assistant_message("bad")  # type: ignore[arg-type]
+
+
+def test_normalize_repairs_truncated_arguments():
+    out = normalize_tool_calls(
+        [
+            {
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                    "name": "write_file",
+                    "arguments": '{"path":"a.html","content":"<html>未闭合',
+                },
+            }
+        ]
+    )
+    assert out[0]["function"]["arguments"] == "{}"
+    assert out[0]["_invalid_arguments"] is True
+    json.loads(out[0]["function"]["arguments"])  # must be valid JSON
+
+
+def test_sanitize_messages_strips_private_flags():
+    messages = [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "write_file", "arguments": "{bad"},
+                    "_invalid_arguments": True,
+                }
+            ],
+        }
+    ]
+    cleaned = sanitize_messages_for_api(messages)
+    call = cleaned[0]["tool_calls"][0]
+    assert call["function"]["arguments"] == "{}"
+    assert "_invalid_arguments" not in call
+    json.loads(call["function"]["arguments"])

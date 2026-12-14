@@ -91,14 +91,69 @@ def extract_assistant_text(message: dict[str, Any]) -> str:
 
 
 def _stringify_tool_arguments(value: Any) -> str:
+    """Always return a JSON object/array string — DashScope rejects non-JSON arguments."""
     if value is None:
         return "{}"
+    if isinstance(value, (dict, list)):
+        try:
+            return json.dumps(value, ensure_ascii=False)
+        except (TypeError, ValueError):
+            return "{}"
     if isinstance(value, str):
-        return value
+        text = value.strip()
+        if not text:
+            return "{}"
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            # Streamed/truncated/plain-text args must not be echoed back to the provider.
+            return "{}"
+        if isinstance(parsed, (dict, list)):
+            return text
+        # JSON primitives are not valid tool argument objects for some providers.
+        return json.dumps({"value": parsed}, ensure_ascii=False)
     try:
         return json.dumps(value, ensure_ascii=False)
     except (TypeError, ValueError):
-        return str(value)
+        return "{}"
+
+
+def sanitize_messages_for_api(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Ensure outbound chat messages keep tool_calls.function.arguments as JSON strings."""
+    cleaned: list[dict[str, Any]] = []
+    for raw in messages:
+        if not isinstance(raw, dict):
+            continue
+        msg = {k: v for k, v in raw.items() if not str(k).startswith("_")}
+        calls = msg.get("tool_calls")
+        if calls:
+            normalized = normalize_tool_calls(calls)
+            if normalized:
+                msg["tool_calls"] = [
+                    {k: v for k, v in call.items() if not str(k).startswith("_")}
+                    for call in normalized
+                ]
+            else:
+                msg.pop("tool_calls", None)
+        cleaned.append(msg)
+    return cleaned
+
+
+def _arguments_were_invalid(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, (dict, list)):
+        return False
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return False
+        try:
+            json.loads(text)
+            return False
+        except json.JSONDecodeError:
+            return True
+    return False
 
 
 def _coerce_tool_call(raw: Any, index: int = 0) -> dict[str, Any] | None:
@@ -117,7 +172,7 @@ def _coerce_tool_call(raw: Any, index: int = 0) -> dict[str, Any] | None:
     if arguments is None:
         arguments = raw.get("arguments")
     call_id = str(raw.get("id") or f"call_{index}")
-    return {
+    out = {
         "id": call_id,
         "type": str(raw.get("type") or "function"),
         "function": {
@@ -125,6 +180,9 @@ def _coerce_tool_call(raw: Any, index: int = 0) -> dict[str, Any] | None:
             "arguments": _stringify_tool_arguments(arguments),
         },
     }
+    if _arguments_were_invalid(arguments):
+        out["_invalid_arguments"] = True
+    return out
 
 
 def normalize_tool_calls(raw: Any) -> list[dict[str, Any]]:
@@ -252,9 +310,10 @@ async def chat_completion(
         headers["Authorization"] = f"Bearer {api_key}"
 
     temp = _resolve_temperature(temperature)
+    safe_messages = sanitize_messages_for_api(messages)
     payload: dict[str, Any] = {
         "model": model,
-        "messages": messages,
+        "messages": safe_messages,
     }
     if temp is not None:
         payload["temperature"] = temp
@@ -363,9 +422,10 @@ async def chat_completion_stream(
         headers["Authorization"] = f"Bearer {api_key}"
 
     temp = _resolve_temperature(temperature)
+    safe_messages = sanitize_messages_for_api(messages)
     payload: dict[str, Any] = {
         "model": model,
-        "messages": messages,
+        "messages": safe_messages,
         "stream": True,
     }
     if temp is not None:

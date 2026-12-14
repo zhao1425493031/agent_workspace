@@ -9,7 +9,12 @@ from typing import Any
 from backend.core.config import get_settings
 from backend.core.crypto import decrypt_secret
 from backend.db.session import session_scope
-from backend.integrations.llm import LLMError, chat_completion_stream, extract_assistant_text
+from backend.integrations.llm import (
+    LLMError,
+    chat_completion_stream,
+    extract_assistant_text,
+    normalize_tool_calls,
+)
 from backend.models.task import Task
 from backend.runtime.context import maybe_compress_messages
 from backend.runtime.conversation import load_conversation, route_mode, save_answer
@@ -117,7 +122,7 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
             await _emit(task_id, "response_delta", "回答", "".join(stream_buffer), agent=agent_name,
                         payload={"step": step, "child": child}, log=False)
         text = extract_assistant_text(message)
-        calls = message.get("tool_calls") or []
+        calls = normalize_tool_calls(message.get("tool_calls") or [])
         await _emit(task_id, "response_end", "回答片段完成", text, agent=agent_name,
                     payload={"step": step, "child": child, "has_tools": bool(calls)})
         if message.get("_finish_reason") in {"length", "max_tokens"}:
@@ -142,6 +147,7 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
                 raise LLMError("未通过交付验收：" + "；".join(issues) + "。" + text[:500])
             final = text
             break
+        # Keep outbound history DashScope-safe: arguments must always be JSON strings.
         assistant = {"role": "assistant", "content": message.get("content"), "tool_calls": calls}
         messages.append(assistant)
         transfer = None
@@ -150,7 +156,10 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
             fn = call.get("function") or {}
             tool = fn.get("name", "")
             try:
-                args = json.loads(fn.get("arguments") or "{}") if isinstance(fn.get("arguments"), str) else (fn.get("arguments") or {})
+                if call.get("_invalid_arguments"):
+                    raise ValueError("工具参数不是合法 JSON（可能被流式截断）")
+                raw_args = fn.get("arguments") or "{}"
+                args = json.loads(raw_args) if isinstance(raw_args, str) else (raw_args or {})
                 if not isinstance(args, dict):
                     raise ValueError("参数应为对象")
             except (ValueError, TypeError) as exc:
