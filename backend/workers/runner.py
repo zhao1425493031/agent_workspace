@@ -26,6 +26,7 @@ class TaskWorker:
         self.worker_id = _worker_id()
         self._stop = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        self._running: set[asyncio.Task[None]] = set()
 
     @property
     def settings(self) -> Settings:
@@ -40,6 +41,8 @@ class TaskWorker:
 
     async def stop(self) -> None:
         self._stop.set()
+        for t in list(self._running):
+            t.cancel()
         if self._task is not None:
             self._task.cancel()
             try:
@@ -50,38 +53,63 @@ class TaskWorker:
         logger.info("Task worker stopped: %s", self.worker_id)
 
     async def _loop(self) -> None:
+        concurrency = max(1, int(self.settings.worker_concurrency))
         while not self._stop.is_set():
             try:
-                claimed = await self._claim_and_run()
-                if not claimed:
-                    try:
-                        await asyncio.wait_for(
-                            self._stop.wait(),
-                            timeout=self.settings.worker_poll_interval_sec,
-                        )
-                    except asyncio.TimeoutError:
-                        pass
+                # prune finished
+                self._running = {t for t in self._running if not t.done()}
+                if len(self._running) < concurrency:
+                    claimed = await self._claim_and_run_bg()
+                    if claimed:
+                        continue
+                try:
+                    await asyncio.wait_for(
+                        self._stop.wait(),
+                        timeout=self.settings.worker_poll_interval_sec,
+                    )
+                except asyncio.TimeoutError:
+                    pass
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception("Worker loop error")
                 await asyncio.sleep(self.settings.worker_poll_interval_sec)
 
-    async def _claim_and_run(self) -> bool:
+    async def _claim_and_run_bg(self) -> bool:
         async with session_scope() as session:
             repo = TaskRepository(session)
             task = await repo.claim_next(self.worker_id, self.settings.worker_lease_sec)
             if task is None:
                 return False
-            task_id = task.id
-            agent = task.agent
-            name = task.name
-            description = task.description
-            attempt = task.attempt
-            max_attempts = task.max_attempts
-            await repo.add_log(task_id, f"Worker {self.worker_id} 开始执行（第 {attempt} 次）。")
+            meta = (
+                task.id,
+                task.agent,
+                task.name,
+                task.description,
+                task.attempt,
+                task.max_attempts,
+            )
+            await repo.add_log(task.id, f"Worker {self.worker_id} 开始执行（第 {task.attempt} 次）。")
 
+        async def _runner() -> None:
+            await self._execute(*meta)
+
+        t = asyncio.create_task(_runner())
+        self._running.add(t)
+        return True
+
+    async def _execute(
+        self,
+        task_id: str,
+        agent: str,
+        name: str,
+        description: str,
+        attempt: int,
+        max_attempts: int,
+    ) -> None:
         heartbeat = asyncio.create_task(self._heartbeat(task_id))
+        completed_ok = False
+        result = ""
         try:
             result = await asyncio.wait_for(
                 execute_task(task_id, agent, name, description),
@@ -110,6 +138,14 @@ class TaskWorker:
                         error_message="",
                     )
                     await repo.add_log(task_id, "Agent 执行结束。", "success")
+                    completed_ok = True
+            if completed_ok:
+                try:
+                    from backend.runtime.memory import record_from_task
+
+                    await record_from_task(task_id, name, result)
+                except Exception:  # noqa: BLE001
+                    logger.exception("Failed to record task memory for %s", task_id)
         except CancelledError:
             async with session_scope() as session:
                 repo = TaskRepository(session)
@@ -164,7 +200,6 @@ class TaskWorker:
                 await heartbeat
             except asyncio.CancelledError:
                 pass
-        return True
 
     async def _heartbeat(self, task_id: str) -> None:
         try:

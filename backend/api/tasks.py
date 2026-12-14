@@ -3,19 +3,33 @@ from __future__ import annotations
 import asyncio
 import json
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.deps import get_db
+from backend.api.deps_auth import require_api_token
 from backend.db.session import get_session_factory
 from backend.models.runtime import Approval
 from backend.runtime.approvals import decide_approval
-from backend.schemas.task import ApprovalRead, TaskCreate, TaskDetail, TaskListResponse, TaskRead
+from backend.runtime.audit import write_audit
+from backend.runtime.hitl import post_user_message
+from backend.schemas.task import (
+    ApprovalRead,
+    TaskCreate,
+    TaskDetail,
+    TaskListResponse,
+    TaskMessageCreate,
+    TaskRead,
+)
 from backend.services.task_service import TaskService
 
-router = APIRouter(prefix="/api/tasks", tags=["tasks"])
+router = APIRouter(
+    prefix="/api/tasks",
+    tags=["tasks"],
+    dependencies=[Depends(require_api_token)],
+)
 
 
 @router.get("", response_model=TaskListResponse)
@@ -25,9 +39,25 @@ async def list_tasks(session: AsyncSession = Depends(get_db)) -> TaskListRespons
 
 @router.post("", response_model=TaskRead, status_code=201)
 async def create_task(
-    payload: TaskCreate, session: AsyncSession = Depends(get_db)
+    payload: TaskCreate,
+    request: Request,
+    session: AsyncSession = Depends(get_db),
 ) -> TaskRead:
-    return await TaskService(session).create_task(payload)
+    row = await TaskService(session).create_task(payload)
+    await write_audit(
+        action="task.create",
+        actor=str(getattr(request.state, "api_actor", "")),
+        role=str(getattr(request.state, "api_role", "")),
+        resource=row.id,
+        detail=row.name,
+    )
+    return row
+
+
+@router.post("/{task_id}/messages")
+async def inject_message(task_id: str, payload: TaskMessageCreate):
+    msg_id = await post_user_message(task_id, payload.content)
+    return {"id": msg_id, "ok": True}
 
 
 @router.get("/approvals/pending", response_model=list[ApprovalRead])

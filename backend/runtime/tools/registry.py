@@ -9,9 +9,10 @@ from urllib.parse import quote_plus
 import httpx
 
 from backend.core.config import DATA_DIR, get_settings
-from backend.runtime.artifacts import save_artifact
+from backend.runtime.artifacts import guess_content_type, save_artifact
+from backend.runtime.net_safety import assert_public_http_url
 
-ToolHandler = Callable[[str, dict[str, Any]], Awaitable[str]]
+ToolHandler = Callable[[str, dict[str, Any]], Awaitable[str | tuple[bool, str]]]
 
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
@@ -40,7 +41,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "fetch_url",
-        "description": "抓取公开 URL 的文本内容（截断到合理长度）。",
+        "description": "抓取公开 URL 的文本内容（截断到合理长度；禁止内网/本机）。",
         "risk_level": "read",
         "parameters": {
             "type": "object",
@@ -76,15 +77,39 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "write_file",
-        "description": "写入工作区沙箱文件，并登记为任务产物。高风险，可能需要审批。",
+        "description": (
+            "写入工作区沙箱文件并登记为可下载产物。"
+            "页面请用 .html，样式 .css，脚本 .js/.py，说明才用 .md。高风险，可能需要审批。"
+        ),
         "risk_level": "write",
         "parameters": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "相对沙箱路径，如 notes/out.md"},
+                "path": {
+                    "type": "string",
+                    "description": "相对沙箱路径，如 pages/index.html、styles.css、notes/out.md",
+                },
                 "content": {"type": "string", "description": "文件内容"},
             },
             "required": ["path", "content"],
+        },
+    },
+    {
+        "name": "run_shell",
+        "description": (
+            "在工作区沙箱目录中执行命令（argv 模式，无 shell 插值）。"
+            "始终需要人工审批。用于查看文件、运行脚本等。"
+        ),
+        "risk_level": "admin",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string",
+                    "description": "命令行字符串，将按 shlex 拆成 argv，cwd 固定为沙箱根目录",
+                },
+            },
+            "required": ["command"],
         },
     },
     {
@@ -106,7 +131,103 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "required": ["agent_name", "brief"],
         },
     },
+    {
+        "name": "spawn_agents",
+        "description": (
+            "并行启动多个子 Agent（fan-out），等待全部完成后 join 返回各自摘要。"
+            "适用于同时调研+开发等可并行子任务。"
+        ),
+        "risk_level": "read",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "agents": {
+                    "type": "array",
+                    "description": "子任务列表",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "agent_name": {"type": "string"},
+                            "brief": {"type": "string"},
+                        },
+                        "required": ["agent_name", "brief"],
+                    },
+                },
+            },
+            "required": ["agents"],
+        },
+    },
+    {
+        "name": "ask_user",
+        "description": "向用户提问并等待回复（人机协同）。调用后任务进入等待用户输入。",
+        "risk_level": "read",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "question": {"type": "string", "description": "向用户提出的问题"},
+            },
+            "required": ["question"],
+        },
+    },
+    {
+        "name": "browser_navigate",
+        "description": "用无头浏览器打开公开 URL。",
+        "risk_level": "read",
+        "parameters": {
+            "type": "object",
+            "properties": {"url": {"type": "string"}},
+            "required": ["url"],
+        },
+    },
+    {
+        "name": "browser_snapshot",
+        "description": "抓取当前浏览器页面可见文本。",
+        "risk_level": "read",
+        "parameters": {
+            "type": "object",
+            "properties": {"max_chars": {"type": "integer"}},
+            "required": [],
+        },
+    },
+    {
+        "name": "browser_click",
+        "description": "点击页面元素（CSS selector）。",
+        "risk_level": "write",
+        "parameters": {
+            "type": "object",
+            "properties": {"selector": {"type": "string"}},
+            "required": ["selector"],
+        },
+    },
+    {
+        "name": "browser_type",
+        "description": "向页面输入框填入文本（CSS selector）。",
+        "risk_level": "write",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "selector": {"type": "string"},
+                "text": {"type": "string"},
+            },
+            "required": ["selector", "text"],
+        },
+    },
+    {
+        "name": "mcp_read_resource",
+        "description": "读取已配置 MCP 工具的 resource（需在 arguments 中指定 tool 名与 uri）。",
+        "risk_level": "read",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "tool": {"type": "string", "description": "本地 MCP 工具名"},
+                "uri": {"type": "string"},
+            },
+            "required": ["tool", "uri"],
+        },
+    },
 ]
+
+BUILTIN_TOOL_NAMES = {t["name"] for t in TOOL_DEFINITIONS}
 
 
 def openai_tools_schema(names: set[str] | None = None) -> list[dict[str, Any]]:
@@ -160,10 +281,9 @@ async def _web_search(_task_id: str, args: dict[str, Any]) -> str:
     limit = max(1, min(int(args.get("limit") or 5), 10))
     url = f"https://html.duckduckgo.com/html/?q={quote_plus(query)}"
     async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-        resp = await client.get(url, headers={"User-Agent": "AgentWorkspace/2.0"})
+        resp = await client.get(url, headers={"User-Agent": "AgentWorkspace/2.3"})
         resp.raise_for_status()
         html = resp.text
-    # Lightweight parse of result blocks
     titles = re.findall(
         r'class="result__a"[^>]*>(.*?)</a>',
         html,
@@ -182,7 +302,6 @@ async def _web_search(_task_id: str, args: dict[str, Any]) -> str:
             snippet = re.sub(r"<.*?>", "", snippets[idx]).strip()
         results.append(f"{idx + 1}. {clean_title}\n   {snippet}")
     if not results:
-        # Fallback to DuckDuckGo instant answer API
         api = f"https://api.duckduckgo.com/?q={quote_plus(query)}&format=json&no_html=1"
         async with httpx.AsyncClient(timeout=20.0) as client:
             data = (await client.get(api)).json()
@@ -198,12 +317,19 @@ async def _web_search(_task_id: str, args: dict[str, Any]) -> str:
 
 async def _fetch_url(_task_id: str, args: dict[str, Any]) -> str:
     url = str(args.get("url", "")).strip()
-    if not url.startswith(("http://", "https://")):
-        return "仅允许 http/https URL"
+    try:
+        assert_public_http_url(url)
+    except ValueError as exc:
+        return str(exc)
     max_chars = max(500, min(int(args.get("max_chars") or 6000), 20000))
     async with httpx.AsyncClient(timeout=25.0, follow_redirects=True) as client:
-        resp = await client.get(url, headers={"User-Agent": "AgentWorkspace/2.0"})
+        resp = await client.get(url, headers={"User-Agent": "AgentWorkspace/2.3"})
         resp.raise_for_status()
+        # Re-check final URL after redirects
+        try:
+            assert_public_http_url(str(resp.url))
+        except ValueError as exc:
+            return f"重定向目标被拒绝：{exc}"
         text = resp.text
     text = re.sub(r"(?is)<script.*?>.*?</script>", " ", text)
     text = re.sub(r"(?is)<style.*?>.*?</style>", " ", text)
@@ -235,43 +361,16 @@ async def _read_file(_task_id: str, args: dict[str, Any]) -> str:
 
 
 async def _write_file(task_id: str, args: dict[str, Any]) -> str:
-    rel = str(args.get("path") or "").strip()
+    rel = str(args.get("path") or "").strip().replace("\\", "/")
     content = str(args.get("content") or "")
     if not rel:
         return "缺少 path"
     path = _safe_path(rel)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
-    # Register as downloadable delivery artifact (upsert by filename)
-    from backend.runtime.artifacts import guess_content_type
-
-    await save_artifact(task_id, Path(rel).name, content, guess_content_type(rel))
-    return f"已写入沙箱文件：{path.relative_to(_sandbox_root())}（{len(content)} chars）"
-
-
-async def _mcp_http_call(task_id: str, tool_name: str, args: dict[str, Any], config: dict[str, Any]) -> str:
-    """Minimal MCP-over-HTTP bridge: POST {jsonrpc tools/call} to configured URL."""
-    endpoint = str(config.get("url") or "").strip()
-    if not endpoint:
-        return "MCP 工具缺少 config.url"
-    payload = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {"name": tool_name, "arguments": args},
-    }
-    headers = {"Content-Type": "application/json"}
-    token = config.get("token")
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    async with httpx.AsyncClient(timeout=60.0) as client:
-        resp = await client.post(endpoint, headers=headers, json=payload)
-        resp.raise_for_status()
-        data = resp.json()
-    if "error" in data:
-        return f"MCP 错误：{data['error']}"
-    result = data.get("result", data)
-    return json.dumps(result, ensure_ascii=False)[:12000]
+    rel_posix = path.relative_to(_sandbox_root()).as_posix()
+    await save_artifact(task_id, rel_posix, content, guess_content_type(rel_posix))
+    return f"已写入沙箱文件：{rel_posix}（{len(content)} chars）"
 
 
 HANDLERS: dict[str, ToolHandler] = {
@@ -284,22 +383,98 @@ HANDLERS: dict[str, ToolHandler] = {
 }
 
 
+def _looks_like_failure(text: str) -> bool:
+    prefixes = (
+        "缺少 ",
+        "未知工具",
+        "工具执行失败",
+        "仅允许 ",
+        "禁止访问",
+        "重定向目标被拒绝",
+        "文件不存在",
+        "目录不存在",
+        "不是目录",
+        "路径越出",
+        "MCP 错误",
+        "MCP HTTP",
+        "MCP stdio",
+        "可执行文件不存在",
+        "启动失败",
+        "命令超时",
+        "命令解析失败",
+        "命令为空",
+    )
+    t = (text or "").strip()
+    return any(t.startswith(p) for p in prefixes)
+
+
 async def execute_tool(
     task_id: str,
     name: str,
     arguments: dict[str, Any],
     *,
     mcp_config: dict[str, Any] | None = None,
-) -> str:
+) -> tuple[bool, str]:
     if mcp_config:
-        return await _mcp_http_call(task_id, name, arguments, mcp_config)
+        from backend.runtime.mcp.client import mcp_call_tool
+
+        remote = str(mcp_config.get("remote_name") or name)
+        return await mcp_call_tool(mcp_config, remote_name=remote, arguments=arguments)
+
+    if name == "run_shell":
+        from backend.runtime.tools.shell import run_shell
+
+        return await run_shell(task_id, arguments)
+
+    if name.startswith("browser_"):
+        from backend.runtime.tools import browser as browser_tools
+
+        fn = getattr(browser_tools, name, None)
+        if fn is None:
+            return False, f"未知浏览器工具：{name}"
+        return await fn(task_id, arguments)
+
+    if name == "spawn_agents":
+        from backend.runtime.graph import spawn_agents
+
+        return await spawn_agents(task_id, arguments)
+
+    if name == "ask_user":
+        from backend.runtime.hitl import ask_user
+
+        return await ask_user(task_id, arguments)
+
+    if name == "mcp_read_resource":
+        from backend.runtime.mcp.client import mcp_read_resource
+        from backend.db.session import session_scope
+        from backend.models.agent import Tool
+        from sqlalchemy import select
+
+        tool_name = str(arguments.get("tool") or "")
+        uri = str(arguments.get("uri") or "")
+        async with session_scope() as session:
+            row = (
+                await session.execute(select(Tool).where(Tool.name == tool_name, Tool.kind == "mcp"))
+            ).scalar_one_or_none()
+            if row is None:
+                return False, f"未找到 MCP 工具：{tool_name}"
+            try:
+                cfg = json.loads(row.config_json or "{}")
+            except json.JSONDecodeError:
+                return False, "MCP config_json 无效"
+        return await mcp_read_resource(cfg, uri)
+
     handler = HANDLERS.get(name)
     if handler is None:
-        return f"未知工具：{name}"
+        return False, f"未知工具：{name}"
     try:
-        return await handler(task_id, arguments)
+        result = await handler(task_id, arguments)
+        if isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], bool):
+            return result[0], str(result[1])
+        text = str(result)
+        return (not _looks_like_failure(text), text)
     except Exception as exc:  # noqa: BLE001
-        return f"工具执行失败：{exc}"
+        return False, f"工具执行失败：{exc}"
 
 
 def ensure_sandbox() -> None:

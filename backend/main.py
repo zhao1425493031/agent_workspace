@@ -7,18 +7,24 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from backend.api import catalog, health, tasks
+from backend.api import catalog, health, ops, tasks
 from backend.core.config import FRONTEND_DIR, get_settings
 from backend.db.seed import seed_defaults
 from backend.db.session import close_db, get_session_factory, init_db
+from backend.runtime.scheduler import SchedulerLoop
 from backend.workers.runner import TaskWorker
 
 get_settings.cache_clear()
 settings = get_settings()
 worker = TaskWorker()
+scheduler = SchedulerLoop()
 
 
-def _assert_production_safe(current) -> None:
+def _assert_startup_safe(current) -> None:
+    if not (current.api_token or "").strip():
+        raise RuntimeError(
+            "必须设置 API_TOKEN（非空）。请在 .env 中配置后重启。"
+        )
     if current.app_env != "production":
         return
     weak = {"", "dev-change-me-agent-workspace-secret", "change-me", "secret"}
@@ -39,7 +45,7 @@ def _assert_production_safe(current) -> None:
 async def lifespan(_: FastAPI):
     get_settings.cache_clear()
     current = get_settings()
-    _assert_production_safe(current)
+    _assert_startup_safe(current)
     print(
         f"[agent-workspace] v{current.app_version} env={current.app_env} "
         f"mode={current.executor_mode} dialect={current.db_dialect} "
@@ -50,9 +56,11 @@ async def lifespan(_: FastAPI):
     async with get_session_factory()() as session:
         await seed_defaults(session)
     await worker.start()
+    await scheduler.start()
     try:
         yield
     finally:
+        await scheduler.stop()
         await worker.stop()
         await close_db()
 
@@ -73,6 +81,7 @@ if settings.cors_origin_list != ["*"] or settings.app_env == "development":
     )
 
 app.include_router(health.router)
+app.include_router(ops.router)
 app.include_router(tasks.router)
 app.include_router(catalog.router)
 app.mount("/assets", StaticFiles(directory=FRONTEND_DIR / "assets"), name="assets")

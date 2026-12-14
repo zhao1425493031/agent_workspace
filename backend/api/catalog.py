@@ -5,6 +5,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.deps import get_db
+from backend.api.deps_auth import require_api_token
 from backend.core.config import get_settings
 from backend.models.agent import ModelConfig
 from backend.schemas.catalog import (
@@ -21,7 +22,7 @@ from backend.schemas.catalog import (
 )
 from backend.services.catalog_service import CatalogService
 
-router = APIRouter(tags=["catalog"])
+router = APIRouter(tags=["catalog"], dependencies=[Depends(require_api_token)])
 
 
 @router.get("/api/settings", response_model=SettingsRead)

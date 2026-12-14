@@ -235,18 +235,44 @@ class CatalogService:
         return [ToolRead.model_validate(row) for row in rows]
 
     async def create_tool(self, payload: ToolCreate) -> ToolRead:
-        exists = await self.session.scalar(select(Tool.id).where(Tool.name == payload.name.strip()))
+        from backend.runtime.mcp.discover import dumps_config, sync_mcp_tool_metadata
+        from backend.runtime.tools.registry import BUILTIN_TOOL_NAMES
+
+        name = payload.name.strip()
+        kind = (payload.kind.strip() or "builtin").lower()
+        if kind == "builtin" and name not in BUILTIN_TOOL_NAMES:
+            raise HTTPException(
+                status_code=422,
+                detail=f"kind=builtin 仅允许内置工具名：{', '.join(sorted(BUILTIN_TOOL_NAMES))}",
+            )
+        exists = await self.session.scalar(select(Tool.id).where(Tool.name == name))
         if exists:
             raise HTTPException(status_code=409, detail="工具名称已存在")
         now = _utcnow()
+        config_json = payload.config_json or "{}"
+        if kind == "mcp":
+            try:
+                cfg = json.loads(config_json)
+            except json.JSONDecodeError as exc:
+                raise HTTPException(status_code=422, detail="config_json 不是合法 JSON") from exc
+            if not isinstance(cfg, dict):
+                raise HTTPException(status_code=422, detail="config_json 必须是对象")
+            cfg = await sync_mcp_tool_metadata(cfg, name)
+            config_json = dumps_config(cfg)
+            if cfg.get("remote_description") and not payload.description.strip():
+                payload_desc = str(cfg["remote_description"])
+            else:
+                payload_desc = payload.description.strip()
+        else:
+            payload_desc = payload.description.strip()
         row = Tool(
             id=str(uuid.uuid4()),
-            name=payload.name.strip(),
-            description=payload.description.strip(),
-            kind=payload.kind.strip() or "builtin",
+            name=name,
+            description=payload_desc,
+            kind=kind,
             risk_level=payload.risk_level.strip() or "read",
             enabled=payload.enabled,
-            config_json=payload.config_json or "{}",
+            config_json=config_json,
             created_at=now,
             updated_at=now,
         )
@@ -256,6 +282,9 @@ class CatalogService:
         return ToolRead.model_validate(row)
 
     async def update_tool(self, tool_id: str, payload: ToolUpdate) -> ToolRead:
+        from backend.runtime.mcp.discover import dumps_config, sync_mcp_tool_metadata
+        from backend.runtime.tools.registry import BUILTIN_TOOL_NAMES
+
         row = await self.session.get(Tool, tool_id)
         if row is None:
             raise HTTPException(status_code=404, detail="工具不存在")
@@ -274,6 +303,26 @@ class CatalogService:
                 if isinstance(value, str) and field != "config_json":
                     value = value.strip()
                 setattr(row, field, value)
+
+        kind = (row.kind or "builtin").lower()
+        row.kind = kind
+        if kind == "builtin" and row.name not in BUILTIN_TOOL_NAMES:
+            raise HTTPException(
+                status_code=422,
+                detail=f"kind=builtin 仅允许内置工具名：{', '.join(sorted(BUILTIN_TOOL_NAMES))}",
+            )
+        if kind == "mcp":
+            try:
+                cfg = json.loads(row.config_json or "{}")
+            except json.JSONDecodeError as exc:
+                raise HTTPException(status_code=422, detail="config_json 不是合法 JSON") from exc
+            if not isinstance(cfg, dict):
+                raise HTTPException(status_code=422, detail="config_json 必须是对象")
+            cfg = await sync_mcp_tool_metadata(cfg, row.name)
+            row.config_json = dumps_config(cfg)
+            if cfg.get("remote_description") and not (data.get("description") or "").strip():
+                row.description = str(cfg["remote_description"])
+
         row.updated_at = _utcnow()
         await self.session.commit()
         await self.session.refresh(row)

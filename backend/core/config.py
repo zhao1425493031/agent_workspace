@@ -35,10 +35,13 @@ class Settings(BaseSettings):
         return init_settings, dotenv_settings, env_settings, file_secret_settings
 
     app_name: str = "Agent Workspace"
-    app_version: str = "2.2.0"
+    app_version: str = "2.4.0"
     app_env: Literal["development", "production"] = "development"
     debug: bool = False
     secret_key: str = "dev-change-me-agent-workspace-secret"
+    api_token: str = ""
+    # Comma-separated extra tokens as token:role (admin|operator|viewer)
+    api_tokens_extra: str = ""
 
     host: str = "127.0.0.1"
     port: int = 8020
@@ -68,12 +71,69 @@ class Settings(BaseSettings):
     task_max_attempts: int = 3
     executor_mode: Literal["demo", "llm", "auto"] = "auto"
     llm_timeout_sec: float = 120.0
+    # Many Bedrock / gateway models reject `temperature`; default off to match working requests.
+    llm_send_temperature: bool = False
+    llm_max_retries: int = 2
     agent_max_steps: int = 12
     approval_timeout_sec: int = 180
     workspace_sandbox_dir: Path = DATA_DIR / "workspace"
     auto_approve_write_tools: bool = False
+    shell_timeout_sec: int = 30
+    shell_max_output_chars: int = 8000
+    shell_backend: Literal["process", "docker"] = "process"
+    shell_allowlist: str = "python,python3,pip,pytest,node,npm,npx,git,ls,dir,type,cat,echo,pwd,whoami,rg,findstr"
+    docker_image: str = "python:3.11-slim"
+    docker_network_disabled: bool = True
+    memory_inject_limit: int = 5
+    memory_summary_max_chars: int = 2000
+    llm_stream: bool = True
+    context_max_messages: int = 24
+    context_summarize_chars: int = 6000
+    worker_concurrency: int = 2
+    browser_enabled: bool = True
+    browser_timeout_sec: int = 30
+    skills_dir: Path = ROOT_DIR / "skills"
+    eval_dir: Path = ROOT_DIR / "evals"
+    scheduler_enabled: bool = True
+    scheduler_poll_sec: float = 15.0
+    rate_limit_per_minute: int = 120
 
     cors_origins: str = Field(default="*")
+
+    @field_validator("skills_dir", "eval_dir", mode="before")
+    @classmethod
+    def _expand_dirs(cls, value: object) -> object:
+        if value is None or value == "":
+            return value
+        path = Path(str(value))
+        if not path.is_absolute():
+            return ROOT_DIR / path
+        return path
+
+    @property
+    def shell_allowlist_set(self) -> set[str]:
+        return {x.strip().lower() for x in self.shell_allowlist.split(",") if x.strip()}
+
+    @property
+    def api_token_roles(self) -> dict[str, str]:
+        """Map token -> role. Primary API_TOKEN is always admin."""
+        mapping: dict[str, str] = {}
+        primary = (self.api_token or "").strip()
+        if primary:
+            mapping[primary] = "admin"
+        for part in (self.api_tokens_extra or "").split(","):
+            part = part.strip()
+            if not part:
+                continue
+            if ":" in part:
+                tok, role = part.rsplit(":", 1)
+                tok, role = tok.strip(), role.strip().lower() or "operator"
+            else:
+                tok, role = part, "operator"
+            if tok:
+                mapping[tok] = role if role in {"admin", "operator", "viewer"} else "operator"
+        return mapping
+
 
     @field_validator("workspace_sandbox_dir", mode="before")
     @classmethod

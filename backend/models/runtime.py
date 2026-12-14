@@ -10,7 +10,9 @@ from backend.db.base import Base
 
 class TaskEvent(Base):
     __tablename__ = "task_events"
-    __table_args__ = (Index("idx_events_task_seq", "task_id", "seq"),)
+    __table_args__ = (
+        Index("idx_events_task_seq", "task_id", "seq", unique=True),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     task_id: Mapped[str] = mapped_column(

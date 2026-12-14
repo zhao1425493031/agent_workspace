@@ -3,7 +3,7 @@ const statusText = {
   pending: "等待中", queued: "排队中", running: "运行中", waiting_approval: "待审批",
   cancelling: "取消中", cancelled: "已取消", completed: "已完成", failed: "失败", timed_out: "超时"
 };
-const LANE_COLORS = ["#3de0c3", "#67a6ff", "#f0b45a", "#c084fc", "#fb7185", "#34d399", "#60a5fa"];
+const LANE_COLORS = ["#2f81f7", "#3fb950", "#d29922", "#a371f7", "#f85149", "#79b8ff", "#56d364"];
 
 let tasks = [];
 let agents = [];
@@ -24,15 +24,86 @@ function escapeHtml(value) {
   }[c]));
 }
 
+function shortId(id) {
+  const s = String(id || "");
+  return s.length > 8 ? s.slice(0, 8) : s;
+}
+
+function formatBytes(n) {
+  const v = Number(n) || 0;
+  if (v < 1024) return `${v} B`;
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`;
+  return `${(v / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function formatTime(value) {
   if (!value) return "—";
   return new Date(value).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
+function summarizeArgs(args) {
+  if (!args || typeof args !== "object") return "";
+  const keys = Object.keys(args);
+  if (!keys.length) return "";
+  const parts = keys.slice(0, 3).map((k) => {
+    let v = args[k];
+    if (typeof v === "object") v = JSON.stringify(v);
+    v = String(v ?? "");
+    if (v.length > 48) v = v.slice(0, 45) + "…";
+    return `${k}=${v}`;
+  });
+  if (keys.length > 3) parts.push(`+${keys.length - 3}`);
+  return parts.join(" · ");
+}
+
+function formatEventContent(event) {
+  const type = event.event_type || "status";
+  const payload = event.payload || {};
+  let subtitle = "";
+  let summaryHtml = "";
+  let body = "";
+
+  if (type === "handoff") {
+    subtitle = `${payload.from_agent || "?"} → ${payload.to_agent || "?"}`;
+  } else if (type === "tool_call") {
+    const tool = payload.tool || "tool";
+    const argLine = summarizeArgs(payload.arguments);
+    summaryHtml = `<div class="tool-summary"><code>${escapeHtml(tool)}</code>${argLine ? " " + escapeHtml(argLine) : ""}</div>`;
+  } else if (type === "tool_result") {
+    const tool = payload.tool || "tool";
+    const ok = payload.ok !== false;
+    summaryHtml = `<div class="tool-summary"><code>${escapeHtml(tool)}</code> · ${ok ? "成功" : "失败"}</div>`;
+  } else if (type === "approval") {
+    subtitle = payload.tool || payload.tool_name || "";
+  }
+
+  if (event.content && !["tool_call"].includes(type)) {
+    body = event.content.slice(0, 800);
+  } else if (type === "tool_call" && !summaryHtml && event.content) {
+    body = event.content.slice(0, 400);
+  }
+
+  return { subtitle, summaryHtml, body };
+}
+
+function getApiToken() {
+  return localStorage.getItem("aw_api_token") || "";
+}
+
+function setApiToken(token) {
+  localStorage.setItem("aw_api_token", token || "");
+}
+
 async function api(path, options = {}) {
+  const token = getApiToken();
+  const headers = {
+    "Content-Type": "application/json",
+    ...(options.headers || {})
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
   const response = await fetch(path, {
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-    ...options
+    ...options,
+    headers
   });
   if (response.status === 204) return null;
   const data = await response.json().catch(() => ({}));
@@ -102,9 +173,14 @@ function renderTaskRail() {
   }
   $("task-rail").innerHTML = tasks.map((task) => `
     <button class="task-chip ${task.id === activeTaskId ? "active" : ""}" data-id="${escapeHtml(task.id)}" type="button">
-      <b>${escapeHtml(task.name)}</b>
+      <div class="row-top">
+        <b>${escapeHtml(task.name)}</b>
+        <span class="id">${escapeHtml(shortId(task.id))}</span>
+      </div>
       <small>${escapeHtml(task.agent)} · ${formatTime(task.updated_at)}</small>
-      <span class="pill ${task.status}">${statusText[task.status] || task.status}</span>
+      <div class="row-bottom">
+        <span class="pill ${task.status}">${statusText[task.status] || task.status}</span>
+      </div>
     </button>
   `).join("");
   $("task-rail").querySelectorAll("[data-id]").forEach((btn) => {
@@ -132,19 +208,16 @@ function renderTimeline() {
     const agent = eventAgent(event);
     const color = ensureLaneColor(agent);
     const selected = selectedSeq === event.seq ? "selected" : "";
-    const payload = event.payload || {};
-    let subtitle = "";
-    if (type === "handoff") {
-      subtitle = `${payload.from_agent || agent} → ${payload.to_agent || "?"}`;
-    }
+    const { subtitle, summaryHtml, body } = formatEventContent(event);
     return `
       <div class="t-node" style="--node-color:${color}" data-seq="${event.seq}">
         <article class="t-card ${escapeHtml(type)} ${selected}" style="--node-color:${color}">
-          <div class="meta"><span class="tag">${escapeHtml(type.toUpperCase())}</span><span>${formatTime(event.created_at)}</span></div>
+          <div class="meta"><span class="tag">${escapeHtml(type)}</span><span>${formatTime(event.created_at)}</span></div>
           <span class="agent-tag">${escapeHtml(agent)}</span>
           <b>${escapeHtml(event.title || type)}</b>
-          ${subtitle ? `<small style="color:var(--muted)">${escapeHtml(subtitle)}</small>` : ""}
-          ${event.content ? `<pre>${escapeHtml(event.content.slice(0, 500))}</pre>` : ""}
+          ${subtitle ? `<div class="sub">${escapeHtml(subtitle)}</div>` : ""}
+          ${summaryHtml || ""}
+          ${body ? `<pre class="body">${escapeHtml(body)}</pre>` : ""}
         </article>
       </div>`;
   }).join("");
@@ -159,7 +232,10 @@ function renderTimeline() {
     node.addEventListener("click", () => {
       selectedSeq = Number(node.dataset.seq);
       const ev = timelineEvents.find((e) => e.seq === selectedSeq);
-      if (ev?.content) $("final-result").textContent = ev.content;
+      if (ev?.content) {
+        $("final-result").textContent = ev.content;
+        switchDeliveryTab("result");
+      }
       renderTimeline();
       const el = box.querySelector(`[data-seq="${selectedSeq}"]`);
       el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -184,50 +260,102 @@ function appendEvents(events) {
   }
 }
 
+function isHtmlArtifact(name) {
+  return /\.html?$/i.test(name || "");
+}
+
+function preferArtifact(list) {
+  if (activeArtifactId) {
+    const cur = list.find((a) => a.id === activeArtifactId);
+    if (cur) return cur;
+  }
+  return (
+    list.find((a) => isHtmlArtifact(a.name)) ||
+    list.find((a) => !/\.md$/i.test(a.name)) ||
+    list[list.length - 1]
+  );
+}
+
+function setDeliveryEmpty(empty) {
+  const emptyEl = $("delivery-empty");
+  const shell = $("preview-shell");
+  if (emptyEl) emptyEl.classList.toggle("hidden", !empty);
+  if (shell) shell.classList.toggle("hidden", empty);
+}
+
 async function previewArtifact(id, name) {
   activeArtifactId = id;
+  setDeliveryEmpty(false);
   $("preview-name").textContent = name || "预览";
+  const token = getApiToken();
+  const url = `/api/tasks/artifacts/${encodeURIComponent(id)}/download?access_token=${encodeURIComponent(token)}`;
   const dl = $("preview-download");
+  const openBtn = $("preview-open");
   dl.hidden = false;
-  dl.href = `/api/tasks/artifacts/${encodeURIComponent(id)}/download`;
-  $("artifact-preview").textContent = "加载中…";
+  dl.href = url;
   document.querySelectorAll(".artifact-chip").forEach((chip) => {
     chip.classList.toggle("active", chip.dataset.artifact === id);
   });
+
+  const frameWrap = $("preview-frame-wrap");
+  const frame = $("preview-frame");
+  const pre = $("artifact-preview");
+
   try {
-    const resp = await fetch(`/api/tasks/artifacts/${encodeURIComponent(id)}/download`);
+    const resp = await fetch(url, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
+    });
     const text = await resp.text();
-    $("artifact-preview").textContent = text.slice(0, 20000) || "(空文件)";
+    if (isHtmlArtifact(name)) {
+      frameWrap.classList.remove("hidden");
+      pre.classList.add("hidden");
+      openBtn.hidden = false;
+      openBtn.href = url;
+      frame.srcdoc = text;
+    } else {
+      frameWrap.classList.add("hidden");
+      pre.classList.remove("hidden");
+      openBtn.hidden = true;
+      frame.removeAttribute("srcdoc");
+      pre.textContent = text.slice(0, 20000) || "(空文件)";
+    }
   } catch (err) {
-    $("artifact-preview").textContent = "预览失败：" + err.message;
+    frameWrap.classList.add("hidden");
+    pre.classList.remove("hidden");
+    openBtn.hidden = true;
+    pre.textContent = "预览失败：" + err.message;
   }
 }
 
 function renderArtifacts(artifacts) {
   const list = $("artifact-list");
   if (!artifacts?.length) {
-    list.innerHTML = '<div class="empty">暂无产物</div>';
+    list.innerHTML = "";
+    setDeliveryEmpty(true);
     $("preview-name").textContent = "预览";
     $("preview-download").hidden = true;
-    if (!$("artifact-preview").dataset.locked) {
-      $("artifact-preview").textContent = "运行完成后，交付文件会出现在这里。";
-    }
+    $("preview-open").hidden = true;
+    $("preview-frame-wrap").classList.add("hidden");
+    $("artifact-preview").classList.add("hidden");
+    $("artifact-preview").textContent = "";
     return;
   }
+  setDeliveryEmpty(false);
   // Deduplicate by name (keep latest)
   const byName = new Map();
   for (const a of artifacts) byName.set(a.name, a);
   const unique = [...byName.values()];
+  const tokenQ = encodeURIComponent(getApiToken());
   list.innerHTML = unique.map((a) => `
     <button class="artifact-chip ${a.id === activeArtifactId ? "active" : ""}" type="button"
       data-artifact="${escapeHtml(a.id)}" data-name="${escapeHtml(a.name)}">
-      <span>${escapeHtml(a.name)} · ${a.size_bytes}B</span>
-      <a class="dl" href="/api/tasks/artifacts/${encodeURIComponent(a.id)}/download" target="_blank" onclick="event.stopPropagation()">下载</a>
+      <span>${escapeHtml(a.name)} · ${formatBytes(a.size_bytes)}</span>
+      <a class="dl" href="/api/tasks/artifacts/${encodeURIComponent(a.id)}/download?access_token=${tokenQ}" target="_blank" onclick="event.stopPropagation()">下载</a>
     </button>`).join("");
   list.querySelectorAll("[data-artifact]").forEach((btn) => {
     btn.addEventListener("click", () => previewArtifact(btn.dataset.artifact, btn.dataset.name));
   });
-  const prefer = unique.find((a) => a.id === activeArtifactId) || unique[unique.length - 1];
+  const prefer = preferArtifact(unique);
   if (prefer) previewArtifact(prefer.id, prefer.name);
 }
 
@@ -306,15 +434,18 @@ async function openTask(taskId) {
   selectedSeq = null;
   $("timeline").innerHTML = '<div class="empty">加载时间线…</div>';
   activeArtifactId = null;
-  $("artifact-preview").textContent = "运行完成后，交付文件会出现在这里。";
+  setDeliveryEmpty(true);
   $("preview-download").hidden = true;
+  $("preview-open").hidden = true;
+  $("hitl-box").hidden = true;
+  $("hitl-input").value = "";
   switchDeliveryTab("artifacts");
   renderTaskRail();
   closeStream();
 
   const detail = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
   $("active-title").textContent = detail.name;
-  $("active-meta").textContent = `${detail.agent} · ${statusText[detail.status] || detail.status}`;
+  $("active-meta").textContent = `${detail.agent} · ${statusText[detail.status] || detail.status} · ${shortId(detail.id)}`;
   if (detail.error_message) {
     $("final-result").textContent = detail.error_message;
     switchDeliveryTab("result");
@@ -328,10 +459,25 @@ async function openTask(taskId) {
 
   if (["completed", "failed", "cancelled", "timed_out"].includes(detail.status)) return;
 
-  eventSource = new EventSource(`/api/tasks/${encodeURIComponent(taskId)}/stream`);
+  const token = encodeURIComponent(getApiToken());
+  eventSource = new EventSource(
+    `/api/tasks/${encodeURIComponent(taskId)}/stream?access_token=${token}`
+  );
   eventSource.addEventListener("timeline", (msg) => {
     const event = JSON.parse(msg.data);
+    if (event.event_type === "thought_delta") {
+      const cur = $("final-result").textContent || "";
+      if (cur === "执行中…" || cur.startsWith("流式：")) {
+        const base = cur.startsWith("流式：") ? cur.slice(3) : "";
+        $("final-result").textContent = "流式：" + (base + (event.content || "")).slice(-4000);
+      }
+      return;
+    }
     appendEvents([event]);
+    if (event.payload?.hitl && event.event_type === "approval") {
+      $("hitl-box").hidden = false;
+      $("hitl-question").textContent = event.content || "Agent 需要你的回复";
+    }
   });
   eventSource.addEventListener("status", (msg) => {
     const data = JSON.parse(msg.data);
@@ -631,14 +777,48 @@ $("tool-form").addEventListener("submit", async (event) => {
   }
 });
 
+$("hitl-send").addEventListener("click", async () => {
+  if (!activeTaskId) return;
+  const content = $("hitl-input").value.trim();
+  if (!content) return;
+  try {
+    await api(`/api/tasks/${activeTaskId}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ content })
+    });
+    $("hitl-input").value = "";
+    $("hitl-box").hidden = true;
+  } catch (err) {
+    alert(err.message);
+  }
+});
+
+$("api-token-input").value = getApiToken();
+$("save-api-token").addEventListener("click", async () => {
+  setApiToken($("api-token-input").value.trim());
+  try {
+    await loadSettingsInfo();
+    await loadCatalog();
+    await loadTasks();
+    alert("Token 已保存");
+  } catch (error) {
+    alert("Token 已保存，但请求失败：" + error.message);
+  }
+});
+
 (async function boot() {
   try {
+    if (!getApiToken()) {
+      $("connection-state").textContent = "请先在设置填写 API Token";
+      switchView("settings");
+      return;
+    }
     await loadSettingsInfo();
     await loadCatalog();
     await loadTasks();
     setInterval(() => loadTasks().catch(() => {}), 4000);
   } catch (error) {
-    $("connection-state").textContent = "后端离线";
+    $("connection-state").textContent = "后端离线或未授权";
     console.error(error);
   }
 })();

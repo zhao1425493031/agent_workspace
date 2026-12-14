@@ -10,6 +10,11 @@ class TaskCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=5000)
     agent: str
+    image_urls: list[str] = Field(default_factory=list, max_length=5)
+
+
+class TaskMessageCreate(BaseModel):
+    content: str = Field(min_length=1, max_length=8000)
 
 
 class TaskLogRead(BaseModel):

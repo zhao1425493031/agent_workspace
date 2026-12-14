@@ -9,11 +9,27 @@ from sqlalchemy import select
 from backend.core.config import get_settings
 from backend.core.crypto import decrypt_secret
 from backend.db.session import session_scope
-from backend.integrations.llm import LLMError, chat_completion, extract_assistant_text
+from backend.integrations.llm import (
+    LLMError,
+    chat_completion,
+    chat_completion_stream,
+    extract_assistant_text,
+)
+from backend.runtime.context import maybe_compress_messages
+from backend.runtime.hitl import consume_pending_messages
+from backend.runtime.metrics import incr
+from backend.runtime.skills_loader import load_skills_prompt
 from backend.models.agent import Agent, ModelConfig, Tool
 from backend.repositories.task_repo import TaskRepository
 from backend.runtime.approvals import request_and_wait_approval
-from backend.runtime.artifacts import save_artifact
+from backend.runtime.delivery import (
+    finalize_delivery,
+    forced_delivery_prompt,
+    infer_delivery_kind,
+    is_incomplete_turn,
+    list_artifact_names,
+)
+from backend.runtime.memory import format_for_prompt, search as memory_search
 from backend.runtime.errors import CancelledError
 from backend.runtime.events import emit_event
 from backend.runtime.tools.registry import (
@@ -115,17 +131,22 @@ def _tools_for_agent(agent: Agent | None, db_tools: list[Tool]) -> tuple[set[str
     for t in db_tools:
         if t.kind != "mcp" or t.name not in allowed:
             continue
+        cfg = mcp_configs.get(t.name) or {}
+        params = cfg.get("input_schema") if isinstance(cfg.get("input_schema"), dict) else None
+        if not params:
+            params = {
+                "type": "object",
+                "properties": {"payload": {"type": "object"}},
+                "additionalProperties": True,
+            }
+        desc = t.description or cfg.get("remote_description") or f"MCP tool {t.name}"
         tools_schema.append(
             {
                 "type": "function",
                 "function": {
                     "name": t.name,
-                    "description": t.description or f"MCP tool {t.name}",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {"payload": {"type": "object"}},
-                        "additionalProperties": True,
-                    },
+                    "description": str(desc),
+                    "parameters": params,
                 },
             }
         )
@@ -141,6 +162,7 @@ async def _emit(
     agent: str = "",
     payload: dict[str, Any] | None = None,
     log_level: str = "info",
+    log: bool = True,
 ) -> None:
     data = dict(payload or {})
     if agent:
@@ -153,6 +175,7 @@ async def _emit(
         content=content,
         payload=data,
         log_level=log_level,
+        log=log and event_type != "thought_delta",
     )
 
 
@@ -192,15 +215,15 @@ async def run_demo_agent(task_id: str, agent: str, name: str, description: str) 
         agent="Research Agent",
         payload={"tool": "web_search", "arguments": {"query": name}},
     )
-    search = await execute_tool(task_id, "web_search", {"query": name, "limit": 3})
+    _ok, search = await execute_tool(task_id, "web_search", {"query": name, "limit": 3})
     await _emit(
         task_id,
         "tool_result",
         "web_search 完成",
         search[:1200],
         agent="Research Agent",
-        payload={"tool": "web_search", "ok": True},
-        log_level="success",
+        payload={"tool": "web_search", "ok": _ok},
+        log_level="success" if _ok else "warn",
     )
     await asyncio.sleep(0.25)
     await _ensure_not_cancelled(task_id)
@@ -232,7 +255,7 @@ async def run_demo_agent(task_id: str, agent: str, name: str, description: str) 
         agent="Developer Agent",
         payload={"tool": "write_file", "arguments": {"path": "reports/demo-delivery.md"}},
     )
-    written = await execute_tool(
+    _ok, written = await execute_tool(
         task_id,
         "write_file",
         {"path": "reports/demo-delivery.md", "content": body},
@@ -243,8 +266,8 @@ async def run_demo_agent(task_id: str, agent: str, name: str, description: str) 
         "write_file 完成",
         written,
         agent="Developer Agent",
-        payload={"tool": "write_file", "ok": True},
-        log_level="success",
+        payload={"tool": "write_file", "ok": _ok},
+        log_level="success" if _ok else "warn",
     )
     await _emit(
         task_id,
@@ -273,26 +296,61 @@ async def run_llm_agent(task_id: str, agent_name: str, name: str, description: s
     def _system_prompt(a: Agent | None, aname: str) -> str:
         base = a.system_prompt if a and a.system_prompt else f"你是 {aname}。"
         roster = "、".join(available_agents) or "（无）"
+        skills = load_skills_prompt()
         return (
             base
-            + "\n\n你是具备工具调用能力的 Agent。"
-            "可用 handoff_to_agent 把任务交接给更合适的同事。"
+            + "\n\n你是具备工具调用能力的 Agent Runtime 执行者（不是聊天客服）。"
             f"可用 Agent 名录：{roster}。"
-            "需要持久结论时用 write_file。"
-            "最终用中文给出清晰结论。不要伪造工具结果。"
+            "\n\n【执行铁律】\n"
+            "1. 默认直接交付；仅当缺少关键信息时用 ask_user。\n"
+            "2. 需要同事时必须真正调用 handoff_to_agent 或 spawn_agents（并行）。\n"
+            "3. 页面/网站 → write_file 写完整 .html（必要时 .css/.js）。\n"
+            "4. 代码/脚本 → write_file 写对应扩展名；调研说明才用 .md。\n"
+            "5. 口头描述 ≠ 交付；没有工具调用或可下载文件就不算完成。\n"
+            "6. 不要伪造工具结果。"
+            + (f"\n\n{skills}" if skills else "")
         )
 
     api_key = decrypt_secret(model.api_key_encrypted) if model.api_key_encrypted else ""
+    delivery_kind = infer_delivery_kind(f"{name}\n{description}")
+    memories = await memory_search(f"{name}\n{description}")
+    memory_block = format_for_prompt(memories)
+    user_content = (
+        f"任务名称：{name}\n"
+        f"任务说明：{description or '（无补充说明）'}\n\n"
+        "请直接执行到最终交付为止：需要交接就调用 handoff_to_agent，"
+        "可并行时用 spawn_agents；需要写页面/代码就调用 write_file。"
+        "不要只输出规划。"
+    )
+    if memory_block:
+        user_content = f"{user_content}\n\n{memory_block}"
+
+    # Multimodal: optional image_urls on the task
+    image_urls: list[str] = []
+    try:
+        async with session_scope() as session:
+            from backend.models.task import Task as TaskModel
+
+            trow = await session.get(TaskModel, task_id)
+            if trow and trow.image_urls_json:
+                image_urls = json.loads(trow.image_urls_json or "[]")
+                if not isinstance(image_urls, list):
+                    image_urls = []
+    except Exception:  # noqa: BLE001
+        image_urls = []
+
+    if image_urls:
+        content_parts: list[dict[str, Any]] = [{"type": "text", "text": user_content}]
+        for u in image_urls[:5]:
+            if isinstance(u, str) and u.startswith(("http://", "https://", "data:")):
+                content_parts.append({"type": "image_url", "image_url": {"url": u}})
+        first_user: dict[str, Any] = {"role": "user", "content": content_parts}
+    else:
+        first_user = {"role": "user", "content": user_content}
+
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": _system_prompt(agent, current_agent_name)},
-        {
-            "role": "user",
-            "content": (
-                f"任务名称：{name}\n"
-                f"任务说明：{description or '（无补充说明）'}\n\n"
-                "请开始执行；必要时可交接给其他 Agent。"
-            ),
-        },
+        first_user,
     ]
 
     await _emit(
@@ -304,8 +362,24 @@ async def run_llm_agent(task_id: str, agent_name: str, name: str, description: s
     )
 
     final_text = ""
+    nudge_count = 0
+    max_nudges = 3
     for step in range(1, settings.agent_max_steps + 1):
         await _ensure_not_cancelled(task_id)
+        # HITL: inject any pending user messages
+        pending_msgs = await consume_pending_messages(task_id)
+        for pm in pending_msgs:
+            messages.append({"role": "user", "content": f"【用户追加】\n{pm}"})
+            await _emit(
+                task_id,
+                "status",
+                "注入用户消息",
+                pm[:2000],
+                agent=current_agent_name,
+                payload={"hitl": True},
+            )
+
+        messages = maybe_compress_messages(messages)
         await _emit(
             task_id,
             "thought",
@@ -314,7 +388,25 @@ async def run_llm_agent(task_id: str, agent_name: str, name: str, description: s
             agent=current_agent_name,
             payload={"step": step},
         )
-        message = await chat_completion(
+        incr("agent_steps")
+        stream_buf: list[str] = []
+
+        async def _on_delta(piece: str) -> None:
+            stream_buf.append(piece)
+            if sum(len(x) for x in stream_buf) >= 80:
+                chunk = "".join(stream_buf)
+                stream_buf.clear()
+                await _emit(
+                    task_id,
+                    "thought_delta",
+                    "流式输出",
+                    chunk,
+                    agent=current_agent_name,
+                    payload={"stream": True},
+                    log_level="info",
+                )
+
+        message = await chat_completion_stream(
             base_url=model.base_url,
             api_key=api_key,
             model=model.model_name,
@@ -322,7 +414,17 @@ async def run_llm_agent(task_id: str, agent_name: str, name: str, description: s
             temperature=float(model.temperature or "0.2"),
             max_tokens=model.max_tokens,
             tools=tools_schema or None,
+            on_delta=_on_delta,
         )
+        if stream_buf:
+            await _emit(
+                task_id,
+                "thought_delta",
+                "流式输出",
+                "".join(stream_buf),
+                agent=current_agent_name,
+                payload={"stream": True},
+            )
         # Keep only serializable chat fields in history
         history_msg = {
             "role": message.get("role") or "assistant",
@@ -336,71 +438,166 @@ async def run_llm_agent(task_id: str, agent_name: str, name: str, description: s
         tool_calls = message.get("tool_calls") or []
         finish_reason = message.get("_finish_reason") or ""
 
-        if content and not tool_calls:
-            final_text = content
-            await _emit(
-                task_id,
-                "final",
-                "最终答复",
-                content,
-                agent=current_agent_name,
-                log_level="success",
-            )
-            await save_artifact(task_id, "final-answer.md", f"# {name}\n\n{content}\n", "text/markdown")
-            return content
-
         if content:
             await _emit(
                 task_id,
                 "thought",
                 "思考",
-                content,
+                content[:4000],
                 agent=current_agent_name,
             )
 
-        if not tool_calls:
-            # Empty assistant turn: do not treat as success; force a text-only recovery
-            await _emit(
-                task_id,
-                "status",
-                "模型空回复",
-                f"本轮无 content/tool_calls（finish_reason={finish_reason or 'unknown'}），改为纯文本补答。",
-                agent=current_agent_name,
-                payload={"finish_reason": finish_reason, "keys": list(message.keys())},
-                log_level="warn",
+        # Text-only turn: only finish if we already have a real deliverable / extractable files
+        if content and not tool_calls:
+            existing_names = await list_artifact_names(task_id)
+            incomplete = is_incomplete_turn(
+                content,
+                artifact_names=existing_names,
+                task_hint=f"{name}\n{description}",
             )
-            messages.append(
-                {
-                    "role": "user",
-                    "content": (
-                        "上一轮没有返回可用内容。请直接用中文给出任务结论与可执行建议，"
-                        "不要调用工具，不要输出空内容。"
-                    ),
-                }
-            )
-            recovery = await chat_completion(
-                base_url=model.base_url,
-                api_key=api_key,
-                model=model.model_name,
-                messages=messages,
-                temperature=float(model.temperature or "0.2"),
-                max_tokens=model.max_tokens,
-                tools=None,
-            )
-            final_text = extract_assistant_text(recovery)
-            if final_text:
+            if incomplete and nudge_count < max_nudges and step < settings.agent_max_steps:
+                nudge_count += 1
+                await _emit(
+                    task_id,
+                    "status",
+                    "继续执行",
+                    "检测到仅有规划/口头交接，尚未最终交付。Runtime 自动催促继续（不向用户确认）。",
+                    agent=current_agent_name,
+                    payload={"nudge": nudge_count},
+                    log_level="warn",
+                )
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "不要向用户确认。你上一轮没有完成最终交付："
+                            "若需同事，立刻调用 handoff_to_agent（例如 Developer Agent）；"
+                            "若你自己能做，立刻 write_file 写出 index.html 或对应代码文件。"
+                            "禁止再次只输出规划。"
+                        ),
+                    }
+                )
+                continue
+
+            # Last resort: still incomplete → demand concrete deliverable once
+            if incomplete:
+                await _emit(
+                    task_id,
+                    "status",
+                    "强制交付",
+                    "多次未完成交接/写文件，改为要求直接产出最终文件。",
+                    agent=current_agent_name,
+                    log_level="warn",
+                )
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": forced_delivery_prompt(name, delivery_kind),
+                    }
+                )
+                forced = await chat_completion(
+                    base_url=model.base_url,
+                    api_key=api_key,
+                    model=model.model_name,
+                    messages=messages,
+                    temperature=float(model.temperature or "0.2"),
+                    max_tokens=model.max_tokens,
+                    tools=tools_schema or None,
+                )
+                forced_calls = forced.get("tool_calls") or []
+                forced_text = extract_assistant_text(forced)
+                if forced_calls:
+                    # Re-enter tool handling by appending and processing below
+                    history_msg = {
+                        "role": forced.get("role") or "assistant",
+                        "content": forced.get("content"),
+                        "tool_calls": forced_calls,
+                    }
+                    messages.append(history_msg)
+                    if forced_text:
+                        await _emit(
+                            task_id,
+                            "thought",
+                            "思考",
+                            forced_text[:4000],
+                            agent=current_agent_name,
+                        )
+                    tool_calls = forced_calls
+                    content = forced_text
+                    # fall through to tool_calls loop
+                else:
+                    content = forced_text or content
+                    final_text = content
+                    await _emit(
+                        task_id,
+                        "final",
+                        "最终答复",
+                        content[:4000],
+                        agent=current_agent_name,
+                        log_level="success",
+                    )
+                    saved = await finalize_delivery(
+                        task_id, name, content, agent=current_agent_name
+                    )
+                    await _emit(
+                        task_id,
+                        "status",
+                        "交付归档",
+                        "已生成：" + "、".join(saved),
+                        agent=current_agent_name,
+                        log_level="success",
+                    )
+                    return content
+            else:
+                final_text = content
                 await _emit(
                     task_id,
                     "final",
                     "最终答复",
-                    final_text,
+                    content[:4000],
                     agent=current_agent_name,
                     log_level="success",
                 )
-                await save_artifact(
-                    task_id, "final-answer.md", f"# {name}\n\n{final_text}\n", "text/markdown"
+                saved = await finalize_delivery(
+                    task_id, name, content, agent=current_agent_name
                 )
-                return final_text
+                await _emit(
+                    task_id,
+                    "status",
+                    "交付归档",
+                    "已生成：" + "、".join(saved),
+                    agent=current_agent_name,
+                    log_level="success",
+                )
+                return content
+
+            if not tool_calls:
+                continue
+
+        if not tool_calls:
+            # Empty assistant turn
+            await _emit(
+                task_id,
+                "status",
+                "模型空回复",
+                f"本轮无 content/tool_calls（finish_reason={finish_reason or 'unknown'}），催促继续。",
+                agent=current_agent_name,
+                payload={"finish_reason": finish_reason, "keys": list(message.keys())},
+                log_level="warn",
+            )
+            if nudge_count < max_nudges and step < settings.agent_max_steps:
+                nudge_count += 1
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "上一轮为空。请立即调用工具完成任务："
+                            "页面 → handoff_to_agent(Developer Agent) 或 write_file(index.html)；"
+                            "不要输出空内容，不要询问确认。"
+                        ),
+                    }
+                )
+                continue
             raise LLMError(
                 "模型连续返回空内容。请检查模型 ID / 网关是否支持 chat.completions，"
                 "或在设置中更换模型后重试。"
@@ -466,6 +663,7 @@ async def run_llm_agent(task_id: str, agent_name: str, name: str, description: s
                             )
                         db_tools = new_tools
                         allowed, tools_schema, mcp_configs = _tools_for_agent(agent, db_tools)
+                        # Fresh context for the next agent — do not keep prior tool_call history
                         messages = [
                             {"role": "system", "content": _system_prompt(agent, current_agent_name)},
                             {
@@ -473,13 +671,27 @@ async def run_llm_agent(task_id: str, agent_name: str, name: str, description: s
                                 "content": (
                                     f"原始任务：{name}\n"
                                     f"说明：{description or '无'}\n\n"
-                                    f"来自上一 Agent 的交接 brief：\n{brief or '（无）'}\n\n"
-                                    "请接续完成，必要时可继续交接或交付产物。"
+                                    f"交接 brief：\n{brief or '（无）'}\n\n"
+                                    f"已有产物：{', '.join(await list_artifact_names(task_id)) or '（无）'}\n\n"
+                                    "不要只写计划。立刻产出最终可下载文件："
+                                    "页面 write_file → pages/index.html；代码写对应扩展名。"
                                 ),
                             },
                         ]
                         result = f"已交接给 {target}"
                         ok = True
+                        await _emit(
+                            task_id,
+                            "tool_result",
+                            "handoff 结果",
+                            result,
+                            agent=current_agent_name,
+                            payload={"tool": "handoff_to_agent", "ok": True},
+                            log_level="success",
+                        )
+                        nudge_count = 0
+                        # Drop remaining tool_calls from the previous agent turn
+                        break
 
                 await _emit(
                     task_id,
@@ -500,14 +712,16 @@ async def run_llm_agent(task_id: str, agent_name: str, name: str, description: s
             if db_tool:
                 risk = db_tool.risk_level or risk
 
-            if risk in {"write", "admin"}:
-                ok = await request_and_wait_approval(
+            needs_approval = risk in {"write", "admin"} or tool_name == "run_shell"
+            if needs_approval:
+                approved = await request_and_wait_approval(
                     task_id,
                     tool_name,
                     arguments,
                     reason=f"风险等级 {risk}，确认是否执行 {tool_name}",
+                    force=(tool_name == "run_shell"),
                 )
-                if not ok:
+                if not approved:
                     result = f"用户拒绝或超时，未执行工具 {tool_name}"
                     await _emit(
                         task_id,
@@ -524,15 +738,17 @@ async def run_llm_agent(task_id: str, agent_name: str, name: str, description: s
                     continue
 
             mcp_cfg = mcp_configs.get(tool_name)
-            result = await execute_tool(task_id, tool_name, arguments, mcp_config=mcp_cfg)
+            ok, result = await execute_tool(
+                task_id, tool_name, arguments, mcp_config=mcp_cfg
+            )
             await _emit(
                 task_id,
                 "tool_result",
-                f"{tool_name} 完成",
+                f"{tool_name} {'完成' if ok else '失败'}",
                 result[:4000],
                 agent=current_agent_name,
-                payload={"tool": tool_name, "ok": True},
-                log_level="success",
+                payload={"tool": tool_name, "ok": ok},
+                log_level="success" if ok else "warn",
             )
             messages.append(
                 {"role": "tool", "tool_call_id": call.get("id"), "content": result[:12000]}
@@ -541,7 +757,13 @@ async def run_llm_agent(task_id: str, agent_name: str, name: str, description: s
     if not final_text:
         await _ensure_not_cancelled(task_id)
         messages.append(
-            {"role": "user", "content": "请基于已有结果给出最终中文结论，不要再调用工具。"}
+            {
+                "role": "user",
+                "content": (
+                    "请基于已有结果完成交付：需要页面/代码时用对应格式完整输出"
+                    "（如 ```html）；并给简短中文说明。不要再调用工具。"
+                ),
+            }
         )
         message = await chat_completion(
             base_url=model.base_url,
@@ -557,12 +779,20 @@ async def run_llm_agent(task_id: str, agent_name: str, name: str, description: s
             task_id,
             "final",
             "最终答复",
-            final_text,
+            final_text[:4000],
             agent=current_agent_name,
             log_level="success",
         )
 
-    await save_artifact(task_id, "final-answer.md", f"# {name}\n\n{final_text}\n", "text/markdown")
+    saved = await finalize_delivery(task_id, name, final_text, agent=current_agent_name)
+    await _emit(
+        task_id,
+        "status",
+        "交付归档",
+        "已生成：" + "、".join(saved),
+        agent=current_agent_name,
+        log_level="success",
+    )
     return final_text
 
 

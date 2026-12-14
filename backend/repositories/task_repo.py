@@ -67,22 +67,24 @@ class TaskRepository:
         await self.session.execute(update(Task).where(Task.id == task_id).values(**fields))
 
     async def claim_next(self, worker_id: str, lease_sec: int) -> Task | None:
-        """Claim one runnable task using a short lease. Dialect-safe optimistic claim."""
+        """Claim one runnable task using a short lease. Dialect-safe optimistic claim.
+
+        Also reclaim expired leases for running / waiting_approval so a crash
+        during approval cannot leave the task stuck forever.
+        """
         from backend.core.config import get_settings
+        from backend.models.runtime import Approval
 
         now = utcnow()
         lease_until = now + timedelta(seconds=lease_sec)
+        expired_lease = (
+            Task.lease_expires_at.is_not(None) & (Task.lease_expires_at < now)
+        )
+        reclaimable = Task.status.in_(("running", "waiting_approval")) & expired_lease
 
         stmt = (
             select(Task)
-            .where(
-                Task.status.in_(("pending", "queued"))
-                | (
-                    (Task.status == "running")
-                    & (Task.lease_expires_at.is_not(None))
-                    & (Task.lease_expires_at < now)
-                )
-            )
+            .where(Task.status.in_(("pending", "queued")) | reclaimable)
             .order_by(
                 case((Task.status.in_(("pending", "queued")), 0), else_=1),
                 Task.created_at.asc(),
@@ -97,6 +99,8 @@ class TaskRepository:
         if task is None:
             return None
 
+        was_waiting = task.status == "waiting_approval"
+
         # Optimistic guard: only claim if still claimable.
         result = await self.session.execute(
             update(Task)
@@ -105,8 +109,8 @@ class TaskRepository:
                 (
                     Task.status.in_(("pending", "queued"))
                     | (
-                        (Task.status == "running")
-                        & (Task.lease_expires_at.is_not(None))
+                        Task.status.in_(("running", "waiting_approval"))
+                        & Task.lease_expires_at.is_not(None)
                         & (Task.lease_expires_at < now)
                     )
                 ),
@@ -123,6 +127,18 @@ class TaskRepository:
         if (result.rowcount or 0) == 0:
             return None
 
+        if was_waiting:
+            await self.session.execute(
+                update(Approval)
+                .where(Approval.task_id == task.id, Approval.status == "pending")
+                .values(status="expired", decided_at=now)
+            )
+            await self.add_log(
+                task.id,
+                "审批等待中进程/租约过期，已将 pending 审批标记为 expired 并重新认领。",
+                "warn",
+            )
+
         await self.session.refresh(task)
         return task
 
@@ -133,7 +149,7 @@ class TaskRepository:
             .where(
                 Task.id == task_id,
                 Task.lease_owner == worker_id,
-                Task.status.in_(("running", "cancelling")),
+                Task.status.in_(("running", "cancelling", "waiting_approval")),
             )
             .values(lease_expires_at=now + timedelta(seconds=lease_sec), updated_at=now)
         )

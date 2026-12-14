@@ -57,6 +57,27 @@ NEW_AGENT_COLUMNS: dict[str, dict[str, str]] = {
     },
 }
 
+NEW_MEMORY_COLUMNS: dict[str, dict[str, str]] = {
+    "embedding_json": {
+        "sqlite": "TEXT NOT NULL DEFAULT '[]'",
+        "mysql": "TEXT NOT NULL",
+        "postgresql": "TEXT NOT NULL DEFAULT '[]'",
+    },
+}
+
+NEW_TASK_EXTRA_COLUMNS: dict[str, dict[str, str]] = {
+    "image_urls_json": {
+        "sqlite": "TEXT NOT NULL DEFAULT '[]'",
+        "mysql": "TEXT NOT NULL",
+        "postgresql": "TEXT NOT NULL DEFAULT '[]'",
+    },
+    "checkpoint_json": {
+        "sqlite": "TEXT NOT NULL DEFAULT '{}'",
+        "mysql": "TEXT NOT NULL",
+        "postgresql": "TEXT NOT NULL DEFAULT '{}'",
+    },
+}
+
 
 async def ensure_schema(engine: AsyncEngine, settings: Settings) -> None:
     """Add missing columns when upgrading an existing database in place."""
@@ -89,6 +110,99 @@ async def ensure_schema(engine: AsyncEngine, settings: Settings) -> None:
                     await conn.execute(
                         text("UPDATE agents SET tool_allowlist = '[]' WHERE tool_allowlist IS NULL")
                     )
+
+        mem_cols = await _existing_columns(conn, dialect, "task_memories")
+        if mem_cols:
+            for column, defs in NEW_MEMORY_COLUMNS.items():
+                if column in mem_cols:
+                    continue
+                ddl = defs[dialect]
+                sql = f"ALTER TABLE task_memories ADD COLUMN {column} {ddl}"
+                logger.info("Applying schema upgrade: %s", sql)
+                await conn.execute(text(sql))
+
+        if existing:
+            for column, defs in NEW_TASK_EXTRA_COLUMNS.items():
+                if column in existing:
+                    continue
+                ddl = defs[dialect]
+                sql = f"ALTER TABLE tasks ADD COLUMN {column} {ddl}"
+                logger.info("Applying schema upgrade: %s", sql)
+                await conn.execute(text(sql))
+
+        await _ensure_task_event_unique_seq(conn, dialect)
+
+
+async def _ensure_task_event_unique_seq(conn, dialect: str) -> None:  # type: ignore[no-untyped-def]
+    """Ensure UNIQUE(task_id, seq) exists for atomic event ordering."""
+    index_name = "uq_task_events_task_seq"
+    try:
+        if dialect == "sqlite":
+            rows = await conn.execute(text("PRAGMA index_list(task_events)"))
+            names = {row[1] for row in rows.fetchall()}
+            if index_name not in names and "idx_events_task_seq" not in names:
+                # Deduplicate colliding seqs then add unique index
+                await _dedupe_event_seqs(conn)
+                await conn.execute(
+                    text(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS uq_task_events_task_seq "
+                        "ON task_events(task_id, seq)"
+                    )
+                )
+            elif "idx_events_task_seq" in names:
+                # recreate as unique if possible
+                await _dedupe_event_seqs(conn)
+                await conn.execute(text("DROP INDEX IF EXISTS idx_events_task_seq"))
+                await conn.execute(
+                    text(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS uq_task_events_task_seq "
+                        "ON task_events(task_id, seq)"
+                    )
+                )
+        elif dialect == "postgresql":
+            await _dedupe_event_seqs(conn)
+            await conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_task_events_task_seq "
+                    "ON task_events(task_id, seq)"
+                )
+            )
+        elif dialect == "mysql":
+            rows = await conn.execute(
+                text(
+                    "SELECT INDEX_NAME FROM information_schema.STATISTICS "
+                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'task_events' "
+                    "AND INDEX_NAME = :name"
+                ),
+                {"name": index_name},
+            )
+            if rows.first() is None:
+                await _dedupe_event_seqs(conn)
+                await conn.execute(
+                    text(
+                        "CREATE UNIQUE INDEX uq_task_events_task_seq ON task_events(task_id, seq)"
+                    )
+                )
+    except Exception:  # noqa: BLE001
+        logger.exception("Failed to ensure unique (task_id, seq) on task_events")
+
+
+async def _dedupe_event_seqs(conn) -> None:  # type: ignore[no-untyped-def]
+    """Reassign seq within each task to be contiguous and unique."""
+    rows = await conn.execute(
+        text("SELECT id, task_id, seq FROM task_events ORDER BY task_id, seq, id")
+    )
+    by_task: dict[str, list[tuple[int, int]]] = {}
+    for event_id, task_id, seq in rows.fetchall():
+        by_task.setdefault(task_id, []).append((event_id, seq))
+    for task_id, items in by_task.items():
+        for new_seq, (event_id, old_seq) in enumerate(items, start=1):
+            if new_seq == old_seq:
+                continue
+            await conn.execute(
+                text("UPDATE task_events SET seq = :seq WHERE id = :id"),
+                {"seq": new_seq, "id": event_id},
+            )
 
 
 async def _existing_columns(conn, dialect: str, table: str) -> set[str]:  # type: ignore[no-untyped-def]

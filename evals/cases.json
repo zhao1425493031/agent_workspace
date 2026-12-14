@@ -1,0 +1,18 @@
+[
+  {
+    "id": "page-basic",
+    "name": "做一个简单自我介绍主页",
+    "description": "单页 HTML，含标题和一段介绍文字",
+    "agent": "Developer Agent",
+    "expect_artifacts_suffix": [".html"],
+    "mode": "demo"
+  },
+  {
+    "id": "doc-research",
+    "name": "调研 FastAPI 最佳实践并写报告",
+    "description": "输出 Markdown 报告",
+    "agent": "Research Agent",
+    "expect_artifacts_suffix": [".md"],
+    "mode": "demo"
+  }
+]

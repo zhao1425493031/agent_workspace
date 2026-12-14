@@ -1,12 +1,12 @@
-# Agent Workspace v2.2
+# Agent Workspace v2.4
 
-个人可部署的 **多 Agent Runtime 工作台**：
+个人可部署的 **多 Agent Runtime 工作台**（P0–P2 业界能力对齐版）：
 
-- **默认真实 LLM**：`EXECUTOR_MODE=auto`（需配置模型）；`demo` 仅显式演示
-- **Agent Runtime**：多步 tool-calling + `handoff_to_agent` 编排
-- **纵向时间轴 + 产物工作台**：过程看时间线，交付看右侧产物预览
-- **真工具**：搜索 / 抓取 / 沙箱读写 / handoff；MCP（HTTP JSON-RPC）基础支持
-- SQLite / MySQL / PostgreSQL 可切换（无 Docker）
+- 多步 tool-calling + handoff + **spawn_agents 并行编排**
+- **流式输出**、任务中途 **HITL**、Skills、向量记忆 RAG
+- 工具：搜索 / 抓取 / 沙箱 / **run_shell（白名单/Docker）** / 浏览器 / MCP
+- API Token **RBAC**、审计、metrics、cron / webhook 触发
+- SQLite / MySQL / PostgreSQL
 
 ## 启动
 
@@ -14,37 +14,30 @@
 cd C:\python\workspace\agent_workspace
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
+# 浏览器工具（可选但推荐）
+python -m playwright install chromium
 copy .env.example .env
+# 编辑 .env：API_TOKEN 必填
 python run.py
 ```
 
-打开 http://127.0.0.1:8020
+打开 http://127.0.0.1:8020 ，在「设置」粘贴同一 `API_TOKEN`。
 
-## 首次使用（企业默认路径）
+## 关键能力入口
 
-1. 打开「设置」→ 添加 OpenAI 兼容模型（Base URL + API Key）
-2. 确认 `.env` 中 `EXECUTOR_MODE=auto`（或 `llm`）
-3. 重启服务后，启动任务会真实调用 LLM 做决策与工具编排
-4. 仅想看固定演示时，设 `EXECUTOR_MODE=demo`（**不会**调用 LLM）
-
-未配置模型且模式为 `auto`/`llm` 时，任务会失败并提示，**不会**再静默回落到 demo。
-
-## 部署检查
-
-| 项 | 建议 |
-|----|------|
-| `APP_ENV` | 对外改为 `production` |
-| `SECRET_KEY` | ≥24 字符，勿用开发默认值 |
-| `RELOAD` | production 必须 `false` |
-| `EXECUTOR_MODE` | 生产用 `auto`/`llm` |
-| 健康检查 | `GET /api/health`、`GET /api/ready`（DB 失败 503） |
-
-## 关键 API
-
-| 路径 | 说明 |
+| 能力 | 入口 |
 |------|------|
-| `POST /api/tasks` | 启动任务 |
-| `GET /api/tasks/{id}/stream` | SSE 时间线 |
-| `POST /api/tasks/approvals/{id}/decide?approve=true` | 审批 |
-| `GET /api/tasks/artifacts/{id}/download` | 下载产物 |
-| `/api/agents` `/api/tools` `/api/models` | 配置 |
+| HITL | 时间线审批区下方输入框，或 `POST /api/tasks/{id}/messages` |
+| Metrics | `GET /api/metrics`（无需鉴权文本） |
+| 审计 | `GET /api/audit` |
+| 调度 | `GET/POST /api/schedules` |
+| Webhook | `POST /api/hooks/task`（body.secret = token） |
+| 评测 | `python evals/run_eval.py` |
+| Skills | `skills/*/SKILL.md` |
+| 文档 | [`doc/p0-p2-capability-report.md`](doc/p0-p2-capability-report.md) |
+
+## 测试
+
+```powershell
+python -m pytest tests/ -q
+```

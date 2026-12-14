@@ -11,8 +11,8 @@ from backend.core.config import get_settings
 from backend.db.session import session_scope
 from backend.models.runtime import Approval
 from backend.repositories.task_repo import TaskRepository
-from backend.runtime.events import emit_event
 from backend.runtime.errors import CancelledError
+from backend.runtime.events import emit_event
 
 
 async def request_and_wait_approval(
@@ -20,9 +20,18 @@ async def request_and_wait_approval(
     tool_name: str,
     arguments: dict,
     reason: str = "",
+    *,
+    force: bool = False,
 ) -> bool:
+    """Ask the user to approve a risky tool call.
+
+    ``force=True`` (e.g. run_shell) ignores AUTO_APPROVE_WRITE_TOOLS.
+    While waiting, task status is ``waiting_approval`` and the worker lease
+    continues to renew so the wait survives short stalls; process crash after
+    lease expiry is recoverable via ``claim_next``.
+    """
     settings = get_settings()
-    if settings.auto_approve_write_tools:
+    if settings.auto_approve_write_tools and not force:
         await emit_event(
             task_id,
             "approval",
@@ -89,6 +98,16 @@ async def request_and_wait_approval(
                     log_level="error",
                 )
                 return False
+            if row and row.status == "expired":
+                await TaskRepository(session).update_fields(task_id, status="running")
+                await emit_event(
+                    task_id,
+                    "approval",
+                    title=f"审批已过期：{tool_name}",
+                    payload={"approval_id": approval_id, "status": "expired"},
+                    log_level="error",
+                )
+                return False
         await asyncio.sleep(1.0)
 
     async with session_scope() as session:
@@ -118,6 +137,8 @@ async def decide_approval(approval_id: str, approve: bool) -> Approval:
         row.decided_at = datetime.now(timezone.utc)
         await session.flush()
         await session.refresh(row)
+        # Detach for response after session closes
+        session.expunge(row)
         return row
 
 
@@ -127,4 +148,6 @@ async def list_pending_approvals(task_id: str | None = None) -> list[Approval]:
         if task_id:
             stmt = stmt.where(Approval.task_id == task_id)
         rows = (await session.execute(stmt)).scalars().all()
+        for row in rows:
+            session.expunge(row)
         return list(rows)

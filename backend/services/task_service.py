@@ -106,6 +106,7 @@ class TaskService:
             raise HTTPException(status_code=422, detail="无效或已禁用的 Agent")
 
         now = _utcnow()
+        images = [u for u in (payload.image_urls or []) if isinstance(u, str) and u.strip()][:5]
         task = Task(
             id=str(uuid.uuid4()),
             name=name,
@@ -116,6 +117,8 @@ class TaskService:
             error_message="",
             attempt=0,
             max_attempts=self.settings.task_max_attempts,
+            image_urls_json=json.dumps(images, ensure_ascii=False),
+            checkpoint_json="{}",
             created_at=now,
             updated_at=now,
         )
