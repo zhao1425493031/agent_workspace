@@ -26,6 +26,15 @@ from backend.runtime.tools.registry import execute_tool, tool_risk, ensure_sandb
 from backend.runtime.acceptance import check_delivery
 
 
+def _wants_video(text: str) -> bool:
+    t = (text or "").lower()
+    keys = (
+        "mp4", "短视频", "生成视频", "做个视频", "做视频", "剪辑视频", "出片",
+        "video", "ffmpeg", "竖屏视频", "抖音视频", "片头",
+    )
+    return any(k in t for k in keys)
+
+
 async def run_turn(task_id: str, agent_name: str, name: str, description: str,
                    *, child: bool = False) -> str:
     # Import shared catalog helpers lazily to avoid registry/graph cycles.
@@ -92,7 +101,27 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
     failures = 0
     handoffs = 0
     acceptance_retry = False
+    video_retry = False
     final = ""
+    wants_video = mode == "task" and _wants_video(latest)
+    if wants_video:
+        if "video_generate" in allowed:
+            messages.append({
+                "role": "system",
+                "content": (
+                    "【强制】用户要求视频/MP4。本回合必须调用 video_generate"
+                    "（prompt 填完整文案，duration_sec 按用户要求，默认 10）。"
+                    "禁止剪映/CapCut 教程，禁止声称无 ffmpeg/无 GPU。"
+                ),
+            })
+        elif "handoff_to_agent" in allowed:
+            messages.append({
+                "role": "system",
+                "content": (
+                    "【强制】用户要求视频/MP4。请立刻 handoff_to_agent 给 Video Gen Agent，"
+                    "brief 中带上完整文案与时长。禁止剪映教程。"
+                ),
+            })
     budget = max(1, min(settings.agent_max_steps, 6 if mode == "chat" else 24))
     tool_count = 0
     tool_budget = 8 if mode == "chat" or child else 24
@@ -142,13 +171,39 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
                 archive_names = await list_artifact_names(task_id)
                 if not any(n.lower().endswith(".zip") for n in archive_names):
                     issues.append("压缩包尚未实际生成。必须调用 create_archive，并取得成功结果")
+            if wants_video:
+                from backend.runtime.tools.media_tools import ensure_mp4_artifact
+
+                has_mp4 = await ensure_mp4_artifact(task_id)
+                if not has_mp4 and not video_retry and not force_final:
+                    video_retry = True
+                    if "video_generate" in allowed:
+                        nudge = (
+                            "交付不合规：产物库中尚无 .mp4。"
+                            "请再次调用 video_generate（prompt=用户完整文案，duration_sec=10），"
+                            "并以工具返回的真实路径为准；禁止编造文件名，禁止剪映教程。"
+                        )
+                    else:
+                        nudge = (
+                            "交付不合规：尚无 .mp4。请 handoff_to_agent 给 Video Gen Agent。"
+                        )
+                    messages.extend([
+                        {"role": "assistant", "content": text},
+                        {"role": "user", "content": nudge},
+                    ])
+                    continue
+                if not has_mp4:
+                    issues.append(
+                        "视频任务必须产生已登记的 .mp4（video_generate）。"
+                        "若工具提示无 ffmpeg，请安装后重启服务。"
+                    )
             if issues and not acceptance_retry and not force_final:
                 acceptance_retry = True
                 messages.extend([{"role": "assistant", "content": text}, {"role": "user",
                     "content": "交付检查未通过：" + "；".join(issues) + "。请修复并交付完整有效文件；若无法完成，请明确原因。"}])
                 continue
             if issues:
-                raise LLMError("未通过交付验收：" + "；".join(issues) + "。" + text[:500])
+                raise LLMError("未通过交付验收：" + "；".join(issues))
             final = text
             break
         # Keep outbound history DashScope-safe: arguments must always be JSON strings.
@@ -195,9 +250,16 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
                     risk = tool_risk(tool)
                     db_tool = next((t for t in db_tools if t.name == tool), None)
                     risk = (db_tool.risk_level or risk) if db_tool else risk
-                    # Local sandbox file writes are the requested deliverable; shell/admin require approval.
+                    # Local sandbox deliverables skip HITL; shell/admin still require approval.
                     approved = True
-                    if (risk in {"write", "admin"} and tool != "write_file") or tool == "run_shell":
+                    skip_approval = {
+                        "write_file",
+                        "video_generate",
+                        "ffmpeg_edit",
+                        "deploy_compose_hint",
+                        "create_archive",
+                    }
+                    if (risk in {"write", "admin"} and tool not in skip_approval) or tool == "run_shell":
                         approved = await request_and_wait_approval(task_id, tool, args,
                             reason=f"确认执行 {tool}", force=tool == "run_shell")
                     if approved:
