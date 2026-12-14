@@ -1,0 +1,4 @@
+{
+  "approval_required_tools": ["video_generate"],
+  "quota_hint": "按 VIDEO_GEN 供应商计费；未配置时仅输出分镜"
+}

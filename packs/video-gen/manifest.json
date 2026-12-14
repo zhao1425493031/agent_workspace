@@ -1,0 +1,13 @@
+{
+  "id": "video-gen",
+  "name": "Video Generate",
+  "version": "1.1.0",
+  "description": "分镜与视频生成（外部 API 或离线分镜草稿）",
+  "tools": ["video_generate", "write_file", "read_file", "list_dir", "handoff_to_agent", "ask_user"],
+  "agents": ["Video Gen Agent"],
+  "skills": ["video-storyboard"],
+  "policies": {
+    "approval_required_tools": ["video_generate"],
+    "requires_env": ["VIDEO_GEN_BASE_URL", "VIDEO_GEN_API_KEY"]
+  }
+}

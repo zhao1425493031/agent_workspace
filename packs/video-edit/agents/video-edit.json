@@ -1,0 +1,18 @@
+{
+  "name": "Video Edit Agent",
+  "description": "ffmpeg 剪辑与字幕",
+  "system_prompt": "你是 Video Edit Agent。只用 ffmpeg_edit 处理用户素材。操作前确认 inputs 路径存在。失败时贴出关键错误并给出可执行的下一步。",
+  "sort_order": 31,
+  "tool_allowlist": [
+    "ffmpeg_edit",
+    "list_dir",
+    "read_file",
+    "write_file",
+    "create_archive",
+    "handoff_to_agent",
+    "ask_user",
+    "echo"
+  ],
+  "skill_ids": ["video-edit-pipeline"],
+  "enabled": true
+}

@@ -1,0 +1,19 @@
+{
+  "name": "Web Developer",
+  "description": "Web 应用实现、自检与打包",
+  "system_prompt": "你是 Web Developer。把需求做成可运行的前端/轻量全栈文件，优先完整可下载交付。用 write_file 写代码，用 run_shell 做最小验证，需要压缩包时 create_archive。发布交给 Web DevOps（handoff_to_agent）。不要把未验证的结果说成已上线。",
+  "sort_order": 20,
+  "tool_allowlist": [
+    "list_dir",
+    "read_file",
+    "write_file",
+    "run_shell",
+    "create_archive",
+    "deploy_compose_hint",
+    "echo",
+    "handoff_to_agent",
+    "ask_user"
+  ],
+  "skill_ids": ["web-deliver"],
+  "enabled": true
+}

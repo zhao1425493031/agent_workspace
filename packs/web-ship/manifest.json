@@ -1,0 +1,23 @@
+{
+  "id": "web-ship",
+  "name": "Web Ship",
+  "version": "1.0.0",
+  "description": "自动开发 Web 应用、本地编译验证、打包与受控发布",
+  "tools": [
+    "list_dir",
+    "read_file",
+    "write_file",
+    "run_shell",
+    "create_archive",
+    "deploy_static",
+    "deploy_compose_hint",
+    "handoff_to_agent",
+    "ask_user"
+  ],
+  "agents": ["Web Developer", "Web DevOps"],
+  "skills": ["web-deliver"],
+  "policies": {
+    "approval_required_tools": ["run_shell", "deploy_static"],
+    "egress": []
+  }
+}

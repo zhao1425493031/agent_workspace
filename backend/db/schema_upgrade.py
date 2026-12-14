@@ -55,6 +55,16 @@ NEW_AGENT_COLUMNS: dict[str, dict[str, str]] = {
         "mysql": "TEXT NOT NULL",
         "postgresql": "TEXT NOT NULL DEFAULT '[]'",
     },
+    "skill_ids": {
+        "sqlite": "TEXT NOT NULL DEFAULT '[]'",
+        "mysql": "TEXT NOT NULL",
+        "postgresql": "TEXT NOT NULL DEFAULT '[]'",
+    },
+    "pack_id": {
+        "sqlite": "VARCHAR(120)",
+        "mysql": "VARCHAR(120) NULL",
+        "postgresql": "VARCHAR(120)",
+    },
 }
 
 NEW_MEMORY_COLUMNS: dict[str, dict[str, str]] = {

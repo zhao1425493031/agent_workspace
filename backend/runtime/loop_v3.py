@@ -46,18 +46,22 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
         schemas = [s for s in schemas if s["function"]["name"] in allowed]
 
     def prompt() -> str:
-        from backend.runtime.skills_loader import load_skills_prompt
+        from backend.runtime.skills_loader import load_skills_prompt_for_agent
         # Chat must not inherit legacy specialist prompts that mandate delegation/files.
         base = (agent.system_prompt or "") if agent and mode == "task" else "你是清晰、可靠的 AI 助手。"
+        skills = load_skills_prompt_for_agent(agent) if mode == "task" else ""
         return (base + "\n当前模式：" + mode + "。\n" + _runtime_now_context()
             + "\n按用户使用的语言和实际需求回答。普通问答、解释、闲聊可以简短，回答完立即结束。"
               "只有需要最新信息、外部证据或用户要求检索时才搜索；引用真实来源链接。"
               "工具按需使用，不必为了展示能力而调用、交接或生成文件。"
+              "但用户明确要求短视频/MP4/剪辑时：必须使用 video_generate 或 ffmpeg_edit，"
+              "或 handoff_to_agent 给 Video Gen Agent / Video Edit Agent；"
+              "禁止用剪映教程代替工具交付，禁止虚构「无 GPU/无 ffmpeg」之类限制。"
               "只有缺少必要信息才 ask_user；它是提问入口，不是所有回复的必经步骤。"
               "执行任务时保留用户约束，完成后说明结果、验证和未完成项；不可把失败说成成功。"
               "不要反复重试相同失败。达到预算应诚实说明限制。"
               "输出的是对用户可见的正文，避免泄露内部思考。"
-            + ("\n" + load_skills_prompt() if mode == "task" else ""))
+            + (("\n" + skills) if skills else ""))
 
     messages = [{"role": "system", "content": prompt()}, *history]
     if not child:

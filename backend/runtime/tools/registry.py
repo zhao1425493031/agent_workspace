@@ -229,6 +229,71 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "required": ["tool", "uri"],
         },
     },
+    {
+        "name": "deploy_static",
+        "description": (
+            "将沙箱内静态站点/产物发布到预登记的本地目标（DEPLOY_TARGETS_JSON）。"
+            "高风险，需要审批。不会任意 SSH。"
+        ),
+        "risk_level": "admin",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "相对沙箱路径，默认 ."},
+                "target": {"type": "string", "description": "发布目标名，默认 local-static"},
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "deploy_compose_hint",
+        "description": "生成 docker-compose 草稿到沙箱（不直接连远程集群）。",
+        "risk_level": "write",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "service": {"type": "string"},
+                "image": {"type": "string"},
+                "port": {"type": "integer"},
+                "path": {"type": "string"},
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "ffmpeg_edit",
+        "description": "在沙箱内用 ffmpeg 剪辑（cut/concat/subtitles）。可排队到 media-worker。",
+        "risk_level": "write",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "op": {"type": "string", "description": "cut | concat | subtitles"},
+                "inputs": {"type": "array", "items": {"type": "string"}},
+                "output": {"type": "string"},
+                "start": {"type": "string"},
+                "duration": {"type": "string"},
+                "subtitles": {"type": "string"},
+            },
+            "required": ["op", "inputs"],
+        },
+    },
+    {
+        "name": "video_generate",
+        "description": (
+            "根据脚本/提示生成视频。配置 VIDEO_GEN_* 时调用外部 API；"
+            "否则写出分镜 Markdown 供后续剪辑。"
+        ),
+        "risk_level": "write",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string"},
+                "script": {"type": "string"},
+                "output": {"type": "string"},
+            },
+            "required": [],
+        },
+    },
 ]
 
 BUILTIN_TOOL_NAMES = {t["name"] for t in TOOL_DEFINITIONS}
@@ -466,6 +531,26 @@ async def execute_tool(
     if name == "create_archive":
         from backend.runtime.archive import create_archive
         return await create_archive(task_id, arguments)
+
+    if name == "deploy_static":
+        from backend.runtime.tools.deploy import deploy_static
+
+        return await deploy_static(task_id, arguments)
+
+    if name == "deploy_compose_hint":
+        from backend.runtime.tools.deploy import deploy_compose_hint
+
+        return await deploy_compose_hint(task_id, arguments)
+
+    if name == "ffmpeg_edit":
+        from backend.runtime.tools.media_tools import ffmpeg_edit
+
+        return await ffmpeg_edit(task_id, arguments)
+
+    if name == "video_generate":
+        from backend.runtime.tools.media_tools import video_generate
+
+        return await video_generate(task_id, arguments)
 
     if name == "ask_user":
         from backend.runtime.hitl import ask_user

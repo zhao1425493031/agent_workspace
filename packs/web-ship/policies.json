@@ -1,0 +1,5 @@
+{
+  "approval_required_tools": ["run_shell", "deploy_static"],
+  "max_parallel_spawns": 2,
+  "notes": "发布仅允许 DEPLOY_TARGETS_JSON 预登记目标"
+}

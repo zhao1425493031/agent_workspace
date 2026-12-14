@@ -1,0 +1,131 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: agent
+      POSTGRES_PASSWORD: agent
+      POSTGRES_DB: agent_workspace
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agent -d agent_workspace"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    command: ["api"]
+    env_file:
+      - .env
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      RUN_MODE: api
+      HOST: 0.0.0.0
+      PORT: 8020
+      DB_DIALECT: postgresql
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: agent
+      DB_PASSWORD: agent
+      DB_NAME: agent_workspace
+      REDIS_URL: redis://redis:6379/0
+      WORKSPACE_SANDBOX_DIR: /app/data/workspace
+      SHELL_BACKEND: ${SHELL_BACKEND:-docker}
+      DOCKER_NETWORK_DISABLED: ${DOCKER_NETWORK_DISABLED:-true}
+      PACKS_DIR: /app/packs
+      SKILLS_DIR: /app/skills
+    ports:
+      - "${PORT:-8020}:8020"
+    volumes:
+      - aw_data:/app/data
+      - aw_logs:/app/logs
+      - ./packs:/app/packs:ro
+      - ./skills:/app/skills
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker:
+    build: .
+    command: ["worker"]
+    env_file:
+      - .env
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      RUN_MODE: worker
+      DB_DIALECT: postgresql
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: agent
+      DB_PASSWORD: agent
+      DB_NAME: agent_workspace
+      REDIS_URL: redis://redis:6379/0
+      WORKSPACE_SANDBOX_DIR: /app/data/workspace
+      SHELL_BACKEND: ${SHELL_BACKEND:-docker}
+      DOCKER_NETWORK_DISABLED: ${DOCKER_NETWORK_DISABLED:-true}
+      PACKS_DIR: /app/packs
+      SKILLS_DIR: /app/skills
+      WORKER_KIND: general
+    volumes:
+      - aw_data:/app/data
+      - aw_logs:/app/logs
+      - ./packs:/app/packs:ro
+      - ./skills:/app/skills
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  media-worker:
+    build: .
+    command: ["media"]
+    env_file:
+      - .env
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      RUN_MODE: worker
+      DB_DIALECT: postgresql
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: agent
+      DB_PASSWORD: agent
+      DB_NAME: agent_workspace
+      REDIS_URL: redis://redis:6379/0
+      WORKSPACE_SANDBOX_DIR: /app/data/workspace
+      PACKS_DIR: /app/packs
+      SKILLS_DIR: /app/skills
+      WORKER_KIND: media
+      MEDIA_WORKER_ENABLED: "true"
+    volumes:
+      - aw_data:/app/data
+      - aw_logs:/app/logs
+      - ./packs:/app/packs:ro
+      - ./skills:/app/skills
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  aw_data:
+  aw_logs:

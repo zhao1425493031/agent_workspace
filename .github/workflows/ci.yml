@@ -37,9 +37,16 @@ jobs:
           mkdir -p data
           python -c "from backend.db.session import init_db; import asyncio; asyncio.run(init_db())"
           alembic upgrade head
+      - name: Pack / skill unit checks
+        env:
+          API_TOKEN: ci-test-token
+          SECRET_KEY: ci-test-secret-key-please-change
+        run: python -m pytest tests/test_packs_and_skills.py -q
       - name: Demo eval harness
         env:
           API_TOKEN: ci-test-token
           SECRET_KEY: ci-test-secret-key-please-change
           EXECUTOR_MODE: demo
-        run: python evals/run_eval.py || true
+        run: python evals/run_eval.py
+      - name: Compose file present
+        run: test -f docker-compose.yml && test -f Dockerfile

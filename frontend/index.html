@@ -398,12 +398,21 @@
     <section id="view-capabilities" class="stage manage-stage hidden">
       <div class="manage-wrap">
         <div class="cap-tabs">
-          <button class="tab active" data-cap="skills" type="button">技能包</button>
+          <button class="tab active" data-cap="packs" type="button">能力包</button>
+          <button class="tab" data-cap="skills" type="button">技能</button>
           <button class="tab" data-cap="agents" type="button">助手</button>
           <button class="tab" data-cap="tools" type="button">工具</button>
         </div>
-        <div id="cap-skills" class="cap-pane">
-          <p class="hint">技能会自动注入到助手提示中，用于规范调研、交付等场景。</p>
+        <div id="cap-packs" class="cap-pane">
+          <div class="col-head">
+            <h3>Capability Packs</h3>
+            <button class="primary" id="bootstrap-packs-btn" type="button">安装全部内置包</button>
+          </div>
+          <p class="hint">能力包 = Skill + Agent + 工具策略。安装后写入助手与 skills/，可启用/禁用。</p>
+          <div id="packs-list" class="manage-list"></div>
+        </div>
+        <div id="cap-skills" class="cap-pane hidden">
+          <p class="hint">技能会按助手 skill_ids 注入；未绑定则注入全部（兼容旧行为）。</p>
           <div id="skills-list" class="manage-list"></div>
         </div>
         <div id="cap-agents" class="cap-pane hidden">
@@ -485,6 +494,7 @@
       <label>系统提示词</label><textarea id="agent-prompt" rows="5"></textarea>
       <label>绑定模型</label><select id="agent-model"><option value="">默认模型</option></select>
       <label>工具白名单（逗号分隔，空=全部）</label><input id="agent-tools" placeholder="handoff_to_agent,web_search,write_file">
+      <label>Skill 绑定（逗号分隔技能目录名，空=全部）</label><input id="agent-skills" placeholder="web-deliver,research-cite">
       <label class="check"><input id="agent-enabled" type="checkbox" checked> 启用</label>
       <div class="dialog-actions"><button class="ghost" value="cancel" type="button" data-dialog-cancel>取消</button><button class="primary" id="save-agent" value="default" type="submit">保存</button></div>
     </form>

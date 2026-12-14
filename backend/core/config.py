@@ -35,7 +35,7 @@ class Settings(BaseSettings):
         return init_settings, dotenv_settings, env_settings, file_secret_settings
 
     app_name: str = "Agent Workspace"
-    app_version: str = "3.1.0"
+    app_version: str = "3.2.0"
     app_env: Literal["development", "production"] = "development"
     debug: bool = False
     secret_key: str = "dev-change-me-agent-workspace-secret"
@@ -87,10 +87,11 @@ class Settings(BaseSettings):
     shell_timeout_sec: int = 30
     shell_max_output_chars: int = 8000
     shell_backend: Literal["process", "docker"] = "process"
-    shell_allowlist: str = "python,python3,pip,pytest,node,npm,npx,git,ls,dir,type,cat,echo,pwd,whoami,rg,findstr"
-    shell_allowlist_production: str = "python,python3,pytest,node,git,ls,dir,type,cat,echo,pwd,whoami,rg,findstr"
+    shell_allowlist: str = "python,python3,pip,pytest,node,npm,npx,git,ls,dir,type,cat,echo,pwd,whoami,rg,findstr,ffmpeg,ffprobe"
+    shell_allowlist_production: str = "python,python3,pytest,node,npm,npx,git,ls,dir,type,cat,echo,pwd,whoami,rg,findstr,ffmpeg,ffprobe"
     docker_image: str = "python:3.11-slim"
     docker_network_disabled: bool = True
+    docker_run_hardened: bool = True
     memory_inject_limit: int = 5
     memory_summary_max_chars: int = 2000
     llm_stream: bool = True
@@ -102,7 +103,20 @@ class Settings(BaseSettings):
     browser_enabled: bool = True
     browser_timeout_sec: int = 30
     skills_dir: Path = ROOT_DIR / "skills"
+    packs_dir: Path = ROOT_DIR / "packs"
     eval_dir: Path = ROOT_DIR / "evals"
+    # JSON map of deploy target name -> absolute/relative directory
+    deploy_targets_json: str = ""
+    # media worker / video generation
+    worker_kind: Literal["general", "media"] = "general"
+    media_worker_enabled: bool = False
+    video_gen_base_url: str = ""
+    video_gen_api_key: str = ""
+    video_gen_model: str = "default"
+    # schema: create_all_compat keeps DX; alembic_preferred runs upgrade when possible
+    schema_bootstrap: Literal["create_all_compat", "alembic_only"] = "create_all_compat"
+    auto_install_packs: bool = True
+    pack_registry_url: str = ""
     scheduler_enabled: bool = True
     scheduler_poll_sec: float = 15.0
     rate_limit_per_minute: int = 120
@@ -143,7 +157,7 @@ class Settings(BaseSettings):
     log_backup_count: int = 20
     log_retention_days: int = 14
 
-    @field_validator("skills_dir", "eval_dir", "log_dir", mode="before")
+    @field_validator("skills_dir", "packs_dir", "eval_dir", "log_dir", mode="before")
     @classmethod
     def _expand_dirs(cls, value: object) -> object:
         if value is None or value == "":

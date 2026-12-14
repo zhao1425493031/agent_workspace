@@ -1,0 +1,14 @@
+.venv
+__pycache__
+*.pyc
+.git
+.pytest_cache
+logs
+data/*.db
+data/*.db-*
+data/artifacts
+data/workspace
+*.log
+.env
+.cursor
+node_modules

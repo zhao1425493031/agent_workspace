@@ -49,6 +49,8 @@ def _agent_read(row: Agent) -> AgentRead:
         enabled=row.enabled,
         sort_order=row.sort_order,
         tool_allowlist=_parse_allowlist(getattr(row, "tool_allowlist", "[]")),
+        skill_ids=_parse_allowlist(getattr(row, "skill_ids", "[]")),
+        pack_id=getattr(row, "pack_id", None),
         created_at=row.created_at,
         updated_at=row.updated_at,
     )
@@ -182,6 +184,8 @@ class CatalogService:
             enabled=payload.enabled,
             sort_order=payload.sort_order,
             tool_allowlist=json.dumps(payload.tool_allowlist or [], ensure_ascii=False),
+            skill_ids=json.dumps(payload.skill_ids or [], ensure_ascii=False),
+            pack_id=payload.pack_id,
             created_at=now,
             updated_at=now,
         )
@@ -211,6 +215,10 @@ class CatalogService:
                 setattr(row, field, data[field])
         if "tool_allowlist" in data and data["tool_allowlist"] is not None:
             row.tool_allowlist = json.dumps(data["tool_allowlist"], ensure_ascii=False)
+        if "skill_ids" in data and data["skill_ids"] is not None:
+            row.skill_ids = json.dumps(data["skill_ids"], ensure_ascii=False)
+        if "pack_id" in data:
+            row.pack_id = data["pack_id"]
         row.updated_at = _utcnow()
         await self.session.commit()
         await self.session.refresh(row)

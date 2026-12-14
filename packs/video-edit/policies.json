@@ -1,0 +1,4 @@
+{
+  "approval_required_tools": ["ffmpeg_edit"],
+  "notes": "长任务应走 media-worker；容器需安装 ffmpeg"
+}

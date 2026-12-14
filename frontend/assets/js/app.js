@@ -235,7 +235,10 @@ function switchView(view) {
     loadUsers().catch(() => {});
   }
   if (view === "ops") loadOps().catch(console.error);
-  if (view === "capabilities") loadSkills().catch(console.error);
+  if (view === "capabilities") {
+    loadSkills().catch(console.error);
+    loadPacks().catch(console.error);
+  }
   if (view === "approvals") loadApprovals().catch(console.error);
   if (view === "memory") loadMemory().catch(console.error);
   if (view === "evals") loadEvals().catch(console.error);
@@ -1083,6 +1086,71 @@ async function loadSkills() {
   });
 }
 
+async function loadPacks() {
+  const el = $("packs-list");
+  if (!el) return;
+  let data = { installed: [], available: [] };
+  try {
+    data = await api("/api/packs");
+  } catch (err) {
+    el.innerHTML = `<div class="empty">无法加载能力包：${escapeHtml(err.message || err)}</div>`;
+    return;
+  }
+  const installedMap = Object.fromEntries((data.installed || []).map((p) => [p.pack_id, p]));
+  const rows = [];
+  for (const p of data.available || []) {
+    rows.push({ ...p, ...(installedMap[p.pack_id] || {}), available: true });
+  }
+  for (const p of data.installed || []) {
+    if (!(data.available || []).some((a) => a.pack_id === p.pack_id)) {
+      rows.push({ ...p, available: false });
+    }
+  }
+  if (!rows.length) {
+    el.innerHTML = '<div class="empty">packs/ 下暂无能力包。</div>';
+    return;
+  }
+  el.innerHTML = rows.map((p) => {
+    const installed = !!installedMap[p.pack_id];
+    const enabled = installed ? installedMap[p.pack_id].enabled !== false : false;
+    return `
+      <div class="manage-item">
+        <div>
+          <b>${escapeHtml(p.name || p.pack_id)}</b>
+          <small>${escapeHtml(p.pack_id)} · v${escapeHtml(p.version || "?")} · ${installed ? (enabled ? "已启用" : "已禁用") : "未安装"}</small>
+          <small>${escapeHtml(p.description || "")}</small>
+        </div>
+        <div class="row-actions">
+          ${installed
+            ? `<button class="ghost tiny" data-pack-toggle="${escapeHtml(p.pack_id)}" data-enabled="${enabled ? "0" : "1"}" type="button">${enabled ? "禁用" : "启用"}</button>`
+            : `<button class="primary tiny" data-pack-install="${escapeHtml(p.pack_id)}" type="button">安装</button>`}
+          ${installed ? `<button class="ghost tiny" data-pack-install="${escapeHtml(p.pack_id)}" type="button">重装</button>` : ""}
+        </div>
+      </div>`;
+  }).join("");
+  el.querySelectorAll("[data-pack-install]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await api("/api/packs/install", {
+        method: "POST",
+        body: JSON.stringify({ pack_id: btn.dataset.packInstall, force: true }),
+      });
+      await loadPacks();
+      await loadCatalog();
+      await loadSkills();
+    });
+  });
+  el.querySelectorAll("[data-pack-toggle]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await api(`/api/packs/${encodeURIComponent(btn.dataset.packToggle)}/enable`, {
+        method: "POST",
+        body: JSON.stringify({ enabled: btn.dataset.enabled === "1" }),
+      });
+      await loadPacks();
+      await loadCatalog();
+    });
+  });
+}
+
 function renderAgents() {
   if (!window.AWPagedList) return;
   window.AWPagedList.set("agent-manage-list", agents, {
@@ -1399,6 +1467,9 @@ function openAgentDialog(agent) {
   $("agent-prompt").value = agent?.system_prompt || "";
   $("agent-enabled").checked = agent ? !!agent.enabled : true;
   $("agent-tools").value = (agent?.tool_allowlist || []).join(", ");
+  if ($("agent-skills")) {
+    $("agent-skills").value = (agent?.skill_ids || []).join(", ");
+  }
   fillModelSelect(agent?.model_config_id || "");
   $("agent-dialog").showModal();
 }
@@ -1422,11 +1493,22 @@ document.querySelectorAll(".delivery-tabs .tab").forEach((btn) => {
 document.querySelectorAll(".cap-tabs .tab").forEach((btn) => {
   btn.addEventListener("click", () => {
     document.querySelectorAll(".cap-tabs .tab").forEach((t) => t.classList.toggle("active", t === btn));
-    ["skills", "agents", "tools"].forEach((name) => {
-      $("cap-" + name).classList.toggle("hidden", name !== btn.dataset.cap);
+    ["packs", "skills", "agents", "tools"].forEach((name) => {
+      const pane = $("cap-" + name);
+      if (pane) pane.classList.toggle("hidden", name !== btn.dataset.cap);
     });
   });
 });
+
+const bootstrapPacksBtn = $("bootstrap-packs-btn");
+if (bootstrapPacksBtn) {
+  bootstrapPacksBtn.addEventListener("click", async () => {
+    await api("/api/packs/bootstrap", { method: "POST", body: "{}" });
+    await loadPacks();
+    await loadCatalog();
+    await loadSkills();
+  });
+}
 
 $("launch-btn").addEventListener("click", async () => {
   const name = $("goal-name").value.trim();
@@ -1631,13 +1713,15 @@ $("agent-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const id = $("agent-id").value;
   const allowlist = $("agent-tools").value.split(",").map((x) => x.trim()).filter(Boolean);
+  const skillIds = ($("agent-skills")?.value || "").split(",").map((x) => x.trim()).filter(Boolean);
   const payload = {
     name: $("agent-name").value.trim(),
     description: $("agent-desc").value.trim(),
     system_prompt: $("agent-prompt").value.trim(),
     model_config_id: $("agent-model").value || null,
     enabled: $("agent-enabled").checked,
-    tool_allowlist: allowlist
+    tool_allowlist: allowlist,
+    skill_ids: skillIds,
   };
   try {
     if (id) await api(`/api/agents/${id}`, { method: "PATCH", body: JSON.stringify(payload) });

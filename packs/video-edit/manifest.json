@@ -1,0 +1,13 @@
+{
+  "id": "video-edit",
+  "name": "Video Edit",
+  "version": "1.0.0",
+  "description": "基于 ffmpeg 的裁切、拼接与字幕烧录",
+  "tools": ["ffmpeg_edit", "list_dir", "read_file", "write_file", "create_archive", "handoff_to_agent", "ask_user"],
+  "agents": ["Video Edit Agent"],
+  "skills": ["video-edit-pipeline"],
+  "policies": {
+    "approval_required_tools": ["ffmpeg_edit"],
+    "prefer_worker": "media"
+  }
+}

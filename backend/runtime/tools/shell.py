@@ -103,10 +103,24 @@ async def _run_docker(argv: list[str]) -> tuple[bool, str]:
         "run",
         "--rm",
         "-v",
-        f"{cwd}:/workspace",
+        f"{cwd}:/workspace:rw",
         "-w",
         "/workspace",
     ]
+    if settings.docker_run_hardened:
+        docker_argv += [
+            "--user",
+            "1000:1000",
+            "--read-only",
+            "--tmpfs",
+            "/tmp:rw,noexec,nosuid,size=256m",
+            "--pids-limit",
+            "256",
+            "--memory",
+            "1g",
+            "--cpus",
+            "1",
+        ]
     if settings.docker_network_disabled:
         docker_argv += ["--network", "none"]
     docker_argv += [image, *argv]

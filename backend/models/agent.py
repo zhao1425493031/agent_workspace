@@ -46,6 +46,9 @@ class Agent(Base):
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # JSON list of tool names; empty means all enabled tools
     tool_allowlist: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    # JSON list of skill directory ids; empty means all skills (legacy) unless pack-bound
+    skill_ids: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    pack_id: Mapped[str | None] = mapped_column(String(120), nullable=True, default=None)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

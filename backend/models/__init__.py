@@ -3,6 +3,7 @@ from backend.models.audit import AuditLog
 from backend.models.collab import TaskComment, TaskShare
 from backend.models.hitl import TaskMessage
 from backend.models.memory import TaskMemory
+from backend.models.pack import CapabilityPack, MediaJob
 from backend.models.runtime import Approval, Artifact, TaskEvent
 from backend.models.schedule import Schedule
 from backend.models.task import Task, TaskLog
@@ -13,6 +14,8 @@ __all__ = [
     "Approval",
     "Artifact",
     "AuditLog",
+    "CapabilityPack",
+    "MediaJob",
     "ModelConfig",
     "Schedule",
     "Task",

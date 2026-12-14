@@ -1,0 +1,19 @@
+{
+  "name": "Video Gen Agent",
+  "description": "脚本分镜与视频生成（可出 MP4）",
+  "system_prompt": "你是 Video Gen Agent。用户要短视频/MP4 时必须调用 video_generate（传入完整文案/脚本与时长），不要空谈剪映。未配置 VIDEO_GEN_* 时工具会生成本地标题卡 MP4+分镜，这是合法交付。禁止声称无 GPU/无 ffmpeg。需要精细剪辑再 handoff_to_agent 给 Video Edit Agent。",
+  "sort_order": 30,
+  "tool_allowlist": [
+    "video_generate",
+    "ffmpeg_edit",
+    "write_file",
+    "read_file",
+    "list_dir",
+    "create_archive",
+    "handoff_to_agent",
+    "ask_user",
+    "echo"
+  ],
+  "skill_ids": ["video-storyboard"],
+  "enabled": true
+}

@@ -55,6 +55,8 @@ class AgentCreate(BaseModel):
     enabled: bool = True
     sort_order: int = 0
     tool_allowlist: list[str] = Field(default_factory=list)
+    skill_ids: list[str] = Field(default_factory=list)
+    pack_id: str | None = None
 
 
 class AgentUpdate(BaseModel):
@@ -65,6 +67,8 @@ class AgentUpdate(BaseModel):
     enabled: bool | None = None
     sort_order: int | None = None
     tool_allowlist: list[str] | None = None
+    skill_ids: list[str] | None = None
+    pack_id: str | None = None
 
 
 class AgentRead(BaseModel):
@@ -78,6 +82,8 @@ class AgentRead(BaseModel):
     enabled: bool
     sort_order: int
     tool_allowlist: list[str] = Field(default_factory=list)
+    skill_ids: list[str] = Field(default_factory=list)
+    pack_id: str | None = None
     created_at: datetime
     updated_at: datetime
 

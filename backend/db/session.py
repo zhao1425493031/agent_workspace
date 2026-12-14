@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -18,10 +19,13 @@ from backend.models import audit as _audit_models  # noqa: F401
 from backend.models import collab as _collab_models  # noqa: F401
 from backend.models import hitl as _hitl_models  # noqa: F401
 from backend.models import memory as _memory_models  # noqa: F401
+from backend.models import pack as _pack_models  # noqa: F401
 from backend.models import runtime as _runtime_models  # noqa: F401
 from backend.models import schedule as _schedule_models  # noqa: F401
 from backend.models import task as _task_models  # noqa: F401
 from backend.models import user as _user_models  # noqa: F401
+
+logger = logging.getLogger(__name__)
 
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
@@ -49,6 +53,15 @@ def _build_engine(settings: Settings) -> AsyncEngine:
 
 
 async def init_db(settings: Settings | None = None) -> None:
+    """Create tables + additive upgrades.
+
+    Do **not** invoke ``alembic.command.upgrade`` inside the uvicorn process:
+    Alembic's async env uses ``asyncio.run()``, which exits the host process
+    (seen as immediate return to the shell after migration logs).
+
+    Production/Compose should run ``alembic upgrade head`` in the entrypoint
+    before starting the API. Local SQLite uses create_all + ensure_schema.
+    """
     global _engine, _session_factory, _sqlite_pragma_attached
     settings = settings or get_settings()
     if _engine is None:
@@ -72,7 +85,14 @@ async def init_db(settings: Settings | None = None) -> None:
 
     async with _engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-    await ensure_schema(_engine, settings)
+
+    if settings.schema_bootstrap != "alembic_only":
+        await ensure_schema(_engine, settings)
+    else:
+        logger.info(
+            "SCHEMA_BOOTSTRAP=alembic_only — expecting prior `alembic upgrade head` "
+            "(Compose entrypoint); create_all already ensured base tables exist"
+        )
 
 
 async def close_db() -> None:

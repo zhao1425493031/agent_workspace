@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.core.config import get_settings
 from backend.models.agent import Agent, Tool
 from backend.runtime.tools.registry import TOOL_DEFINITIONS, ensure_sandbox
 from backend.services.auth_service import ensure_admin_user
@@ -18,6 +19,10 @@ DEFAULT_AGENTS = [
         "system_prompt": (
             "你是通用工作助手。优先直接完成用户需求，简单问题直接回答。"
             "复杂且可独立分工时才交接或并行，交接必须带上用户约束、证据与验收标准。"
+            "用户要短视频/MP4/剪辑/分镜时：必须 handoff_to_agent 给 Video Gen Agent"
+            "（生成）或 Video Edit Agent（剪辑），也可直接调用 video_generate。"
+            "禁止只给剪映/CapCut 教程代替交付，禁止声称本平台无法产出视频文件。"
+            "Web 开发上线交给 Web Developer / Web DevOps。"
             "仅在用户要求文件时生成文件；缺少必要信息时提问。完成后清楚结束。"
         ),
         "sort_order": 0,
@@ -29,6 +34,8 @@ DEFAULT_AGENTS = [
             "echo",
             "write_file",
             "ask_user",
+            "video_generate",
+            "ffmpeg_edit",
         ],
     },
     {
@@ -36,7 +43,9 @@ DEFAULT_AGENTS = [
         "description": "通用执行与交付",
         "system_prompt": (
             "你是 Main Agent。直接执行到最终交付；需要协作就 handoff_to_agent 或 spawn_agents；"
-            "需要文件就 write_file。缺少关键信息时用 ask_user。"
+            "需要文件就 write_file。用户要短视频/MP4 时必须调用 video_generate 或交接 Video Gen Agent；"
+            "禁止声称无法出片、禁止只推剪映/CapCut。"
+            "缺少关键信息时用 ask_user。"
         ),
         "sort_order": 1,
         "tool_allowlist": [],
@@ -108,6 +117,8 @@ async def seed_defaults(session: AsyncSession) -> None:
                     system_prompt=item["system_prompt"],
                     sort_order=item["sort_order"],
                     tool_allowlist=json.dumps(item["tool_allowlist"], ensure_ascii=False),
+                    skill_ids=json.dumps(item.get("skill_ids") or [], ensure_ascii=False),
+                    pack_id=item.get("pack_id"),
                     enabled=True,
                     created_at=now,
                     updated_at=now,
@@ -115,7 +126,12 @@ async def seed_defaults(session: AsyncSession) -> None:
             )
             continue
         # Keep stock agents' delivery guidance up to date (user-created agents untouched)
-        if item["name"] in {"Developer Agent", "Orchestrator", "DevOps Agent", "Main Agent"}:
+        if item["name"] in {
+            "Developer Agent",
+            "Orchestrator",
+            "DevOps Agent",
+            "Main Agent",
+        }:
             row.description = item["description"]
             row.system_prompt = item["system_prompt"]
             row.tool_allowlist = json.dumps(item["tool_allowlist"], ensure_ascii=False)
@@ -147,3 +163,15 @@ async def seed_defaults(session: AsyncSession) -> None:
             row.updated_at = now
     await session.commit()
     await ensure_admin_user(session)
+
+    settings = get_settings()
+    if settings.auto_install_packs:
+        try:
+            from backend.services.pack_service import PackService, discover_local_packs
+
+            svc = PackService(session)
+            for item in discover_local_packs():
+                await svc.install_local(item["pack_id"], force=False)
+        except Exception:  # noqa: BLE001
+            # Pack install is best-effort on boot; admin can POST /api/packs/bootstrap
+            pass
