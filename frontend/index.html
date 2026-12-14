@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Workspace</title>
+  <link rel="stylesheet" href="/assets/css/app.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand"><span class="brand-mark">A</span><div><b>Agent Workspace</b><small>PERSONAL AI OPERATIONS</small></div></div>
+      <div class="nav-label">工作空间</div>
+      <button class="nav-item active" data-view="dashboard">▦ <span>工作台总览</span></button>
+      <button class="nav-item" data-view="tasks">☷ <span>任务中心</span></button>
+      <button class="nav-item" data-view="agents">◈ <span>Agent 管理</span></button>
+      <button class="nav-item" data-view="tools">⌘ <span>工具管理</span></button>
+      <div class="nav-label">系统</div>
+      <button class="nav-item" data-view="settings">⚙ <span>系统设置</span></button>
+      <div class="sidebar-bottom"><span class="status-dot"></span> <span id="connection-state">正在连接…</span><small>v1.0.0</small></div>
+    </aside>
+    <main class="main">
+      <header class="topbar"><div><span class="crumb">Workspace</span><span class="slash">/</span><b id="page-title">工作台总览</b></div><div class="user-chip"><span class="avatar">U</span> 管理员</div></header>
+      <section class="content">
+        <div class="welcome"><div><p class="eyebrow">PERSONAL AI WORKSPACE</p><h1>让 Agent 帮你完成工作。</h1><p class="muted">创建任务、分配 Agent，并跟踪每一步执行过程。</p></div><button class="primary" id="new-task-btn">＋ 创建任务</button></div>
+        <div class="stats">
+          <article class="stat-card"><span>全部任务</span><strong id="stat-total">3</strong><small>累计创建</small></article>
+          <article class="stat-card"><span>运行中</span><strong class="blue" id="stat-running">1</strong><small>正在执行</small></article>
+          <article class="stat-card"><span>已完成</span><strong class="green" id="stat-done">1</strong><small>成功完成</small></article>
+          <article class="stat-card"><span>等待中</span><strong id="stat-pending">0</strong><small>排队任务</small></article>
+        </div>
+        <div class="section-heading"><div><h2>最近任务</h2><p>查看任务状态与执行进度</p></div><button class="text-button" id="view-all">查看全部 →</button></div>
+        <div class="task-panel"><div class="table-head"><span>任务名称</span><span>执行 Agent</span><span>状态</span><span>更新时间</span></div><div id="task-list"></div></div>
+        <div class="section-heading agent-heading"><div><h2>Agent 团队</h2><p>按职责组织你的 AI 助手</p></div></div>
+        <div class="agent-grid">
+          <article class="agent-card"><div class="agent-icon purple">✧</div><div><b>Main Agent</b><small>任务规划与调度</small></div><span class="available">可用</span></article>
+          <article class="agent-card"><div class="agent-icon blue-bg">⌘</div><div><b>Developer Agent</b><small>代码分析与开发</small></div><span class="available">可用</span></article>
+          <article class="agent-card"><div class="agent-icon orange">▤</div><div><b>DevOps Agent</b><small>服务器与日志分析</small></div><span class="available">可用</span></article>
+          <article class="agent-card"><div class="agent-icon green-bg">⌕</div><div><b>Research Agent</b><small>资料搜索与调研</small></div><span class="available">可用</span></article>
+        </div>
+        <footer>Agent Workspace <span>v1.0.0 · MySQL/PostgreSQL 可切换 · 可靠任务调度</span></footer>
+      </section>
+    </main>
+  </div>
+  <dialog id="task-dialog">
+    <form method="dialog" id="task-form">
+      <div class="dialog-head"><div><p class="eyebrow">NEW TASK</p><h2>创建任务</h2></div><button class="close" value="cancel" aria-label="关闭">×</button></div>
+      <label for="task-name">任务名称</label><input id="task-name" required maxlength="120" placeholder="例如：检查生产服务器运行状态">
+      <label for="task-desc">任务说明</label><textarea id="task-desc" rows="4" placeholder="描述希望 Agent 完成的工作..."></textarea>
+      <label for="task-agent">执行 Agent</label><select id="task-agent"><option>Main Agent</option><option>Developer Agent</option><option>DevOps Agent</option><option>Research Agent</option></select>
+      <div class="dialog-actions"><button class="secondary" value="cancel">取消</button><button class="primary" id="create-task" value="default">创建任务</button></div>
+    </form>
+  </dialog>
+  <dialog id="detail-dialog" class="detail-dialog">
+    <div class="detail-content">
+      <div class="dialog-head"><div><p class="eyebrow">TASK DETAILS</p><h2 id="detail-title">任务详情</h2><p id="detail-meta" class="detail-meta"></p></div><button class="close" type="button" onclick="document.getElementById('detail-dialog').close()" aria-label="关闭">×</button></div>
+      <h3>执行结果</h3><pre id="detail-result" class="detail-result">等待加载…</pre>
+      <h3>执行日志</h3><div id="detail-logs" class="detail-logs"></div>
+      <div class="dialog-actions">
+        <button class="secondary" type="button" id="retry-task-btn" hidden>重试</button>
+        <button class="secondary danger" type="button" id="cancel-task-btn" hidden>取消任务</button>
+        <button class="secondary" type="button" onclick="document.getElementById('detail-dialog').close()">关闭</button>
+      </div>
+    </div>
+  </dialog>
+  <script src="/assets/js/app.js"></script>
+</body>
+</html>
