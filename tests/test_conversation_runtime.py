@@ -336,3 +336,46 @@ async def test_legacy_result_survives_first_followup(runtime, monkeypatch):
     await loop_v3.run_turn("t", "Main Agent", "你好", "")
     history = complete.call_args.kwargs["messages"]
     assert any(m.get("role") == "assistant" and "旧会话已确认" in m.get("content", "") for m in history)
+
+
+@pytest.mark.asyncio
+async def test_zip_contains_real_files_and_preserves_directories(runtime):
+    from io import BytesIO
+    from zipfile import ZipFile
+    from backend.runtime.archive import build_archive, create_archive
+    await artifacts.save_artifact("t", "pages/form.html", "<html><body>表单</body></html>")
+    await artifacts.save_artifact("t", "styles/form.css", "body { color: red; }")
+    ok, result = await create_archive("t", {})
+    assert ok and json.loads(result)["download_ready"]
+    content, names = await build_archive("t")
+    with ZipFile(BytesIO(content)) as bundle:
+        assert bundle.namelist() == ["pages/form.html", "styles/form.css"]
+        assert "表单" in bundle.read("pages/form.html").decode()
+        assert bundle.testzip() is None
+    assert not any(n.endswith(".zip") for n in names)
+
+
+@pytest.mark.asyncio
+async def test_zip_missing_files_is_an_error_not_partial_success(runtime):
+    from fastapi import HTTPException
+    from backend.runtime.archive import build_archive
+    await artifacts.save_artifact("t", "pages/form.html", "hello")
+    factory, _ = runtime
+    from backend.models.runtime import Artifact
+    async with factory() as session:
+        row = (await session.execute(select(Artifact))).scalar_one()
+        (artifacts.DATA_DIR / row.relative_path).unlink()
+    with pytest.raises(HTTPException, match="409"):
+        await build_archive("t")
+
+
+@pytest.mark.asyncio
+async def test_zip_download_response_is_attachment(runtime):
+    from backend.api.tasks import download_archive
+    await artifacts.save_artifact("t", "note.txt", "ready")
+    response = await download_archive("t")
+    body = b"".join([chunk async for chunk in response.body_iterator])
+    assert body.startswith(b"PK")
+    assert response.headers["content-type"] == "application/zip"
+    assert 'attachment;' in response.headers["content-disposition"]
+    assert int(response.headers["content-length"]) == len(body)

@@ -16,6 +16,10 @@ ToolHandler = Callable[[str, dict[str, Any]], Awaitable[str | tuple[bool, str]]]
 
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
+    {"name":"create_archive", "description":"将当前任务真实交付文件打包为 ZIP 并登记下载。用户要求打包时必须调用此工具，成功后才能称压缩包已就绪。保留原目录。",
+     "risk_level":"read", "parameters":{"type":"object","properties":{
+         "path":{"type":"string","description":"ZIP 名称，默认 archive/deliverables.zip"},
+         "files":{"type":"array","items":{"type":"string"},"description":"可选文件名；省略时打包全部非 ZIP 产物"}}}},
     {
         "name": "echo",
         "description": "回显文本，用于连通性验证。",
@@ -458,6 +462,10 @@ async def execute_tool(
         from backend.runtime.graph import spawn_agents
 
         return await spawn_agents(task_id, arguments)
+
+    if name == "create_archive":
+        from backend.runtime.archive import create_archive
+        return await create_archive(task_id, arguments)
 
     if name == "ask_user":
         from backend.runtime.hitl import ask_user

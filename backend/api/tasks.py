@@ -178,6 +178,16 @@ async def stream_events(task_id: str, request: Request, after_seq: int = 0):
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+@router.get("/{task_id}/artifacts/download")
+async def download_archive(task_id: str):
+    from io import BytesIO
+    from backend.runtime.archive import build_archive
+    content, _ = await build_archive(task_id)
+    return StreamingResponse(BytesIO(content), media_type="application/zip", headers={
+        "Content-Disposition": 'attachment; filename="deliverables.zip"',
+        "Content-Length": str(len(content)), "Cache-Control":"no-store"})
+
+
 @router.get("/{task_id}/comments")
 async def list_comments(task_id: str, session: AsyncSession = Depends(get_db)):
     task = await session.get(Task, task_id)

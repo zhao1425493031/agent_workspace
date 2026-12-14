@@ -53,7 +53,7 @@ def route_mode(text: str, requested: str) -> str:
     if text.strip().lower().startswith(("如何", "怎样", "怎么", "什么是", "解释", "how to ", "what is ", "explain ")):
         return "chat"
     # Only explicit production/action requests activate the execution workflow.
-    actions = ("制作", "创建", "生成", "写一个", "写一份", "帮我写", "开发", "修复", "重构",
+    actions = ("打包", "zip", "压缩包", "制作", "创建", "生成", "写一个", "写一份", "帮我写", "开发", "修复", "重构",
                "做一个", "做一版", "执行", "保存为", "导出", "调研", "build ", "create ",
                "implement ", "fix ", "write ", "research ")
     return "task" if any(k in text.lower() for k in actions) else "chat"

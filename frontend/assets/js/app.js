@@ -632,6 +632,7 @@ function setResultText(text) {
 }
 
 async function previewArtifact(id, name) {
+  if (/\.zip$/i.test(name || "")) return downloadDeliverables(id, name);
   const version = ++previewVersion;
   activeArtifactId = id;
   setDeliveryEmpty(false);
@@ -697,6 +698,7 @@ async function previewArtifact(id, name) {
 }
 
 function renderArtifacts(artifacts) {
+  $("download-zip").hidden = !artifacts?.length;
   currentArtifacts = artifacts || [];
   const key = JSON.stringify(currentArtifacts.map(a => [a.id,a.name,a.size_bytes]));
   if (key === artifactRenderKey) return;
@@ -1929,6 +1931,24 @@ document.addEventListener("workspace-preview", async event => {
   switchDeliveryTab("artifacts");
   await previewArtifact(event.detail.id, event.detail.name);
 });
+async function downloadDeliverables(id = null, name = "deliverables.zip") {
+  if (!activeTaskId) return;
+  const button = $("download-zip");
+  button.disabled = true;
+  try {
+    WorkspaceChat.state("正在准备下载…");
+    const url = id ? `/api/tasks/artifacts/${encodeURIComponent(id)}/download` : `/api/tasks/${encodeURIComponent(activeTaskId)}/artifacts/download`;
+    const response = await fetch(url, {headers:{Authorization:`Bearer ${getApiToken()}`}});
+    if (!response.ok) { const error=await response.json().catch(()=>({})); throw new Error(error.detail || "下载失败，请重试"); }
+    const blob = await response.blob(), objectUrl=URL.createObjectURL(blob);
+    const link=document.createElement("a");link.href=objectUrl;link.download=name.split("/").pop();
+    document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(objectUrl),60000);
+    WorkspaceChat.state("已开始下载 ZIP，原目录结构已保留。");
+  } catch(error) {WorkspaceChat.state(error.message);}
+  finally {button.disabled=false;}
+}
+$("download-zip").addEventListener("click",()=>downloadDeliverables());
+document.addEventListener("workspace-download",event=>downloadDeliverables(event.detail?.id,event.detail?.name));
 document.addEventListener("workspace-approve", async event => {
   try { await api(`/api/tasks/approvals/${encodeURIComponent(event.detail.id)}/decide?approve=${event.detail.approve}`, {method:"POST"}); }
   catch (error) { WorkspaceChat.state(error.message); }

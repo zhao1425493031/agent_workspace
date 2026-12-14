@@ -86,6 +86,7 @@
       }
     }
     flush();
+    if (data.artifacts?.length) html += `<section class="thread-node zip-delivery"><span class="thread-dot file-dot">↓</span><button type="button" class="thread-artifact" data-download-bundle><span class="file-type">ZIP</span><span class="file-description"><strong>全部文件打包下载</strong><small>${data.artifacts.filter(a=>!a.name.toLowerCase().endsWith(".zip")).length} 个文件 · 保留目录结构</small></span><span class="file-open">↓</span></button></section>`;
     if (partial) html += `<article data-node-key="stream-live" class="thread-node message-node from-assistant live-response"><span class="thread-dot assistant-dot working">✳</span><div class="message-head"><strong>Workspace</strong><span>正在回答</span></div><div class="message-surface markdown stream-text">${esc(partial)}</div></article>`;
     if (!terminal(data.status) && !partial) html += `<div class="thread-node thread-working"><span class="thread-dot assistant-dot working">✳</span><div class="thinking-dots"><i></i><i></i><i></i></div><span>${data.status === "waiting_approval" ? "等待你确认后继续" : "正在处理你的消息"}</span></div>`;
     if (data.error_message) html += `<div class="thread-node"><span class="thread-dot error-dot">!</span><div class="thread-error"><strong>这一步暂时没有完成</strong><p>${esc(data.error_message)}</p><small>对话已保留。你可以补充要求，或点击上方重试。</small></div></div>`;
@@ -170,6 +171,7 @@
     const copy=e.target.closest(".timeline-copy"), quote=e.target.closest(".timeline-quote"), file=e.target.closest("[data-preview-id]"), approval=e.target.closest("[data-thread-approval]");
     if(copy || quote) { const m=messages.find(m=>m.id === (copy || quote).dataset.copyId); if(!m) return; if(quote) { const input=document.getElementById("chat-input"); input.value+=(input.value ? "\n" : "")+"关于这段回答：「"+m.content.slice(0,160)+"」\n我的问题是：";input.dispatchEvent(new Event("input",{bubbles:true}));input.focus(); } else { try { await navigator.clipboard.writeText(m.content); copy.textContent="✓ 已复制"; } catch {copy.textContent="复制失败";} } }
     if(file) document.dispatchEvent(new CustomEvent("workspace-preview", {detail:{id:file.dataset.previewId,name:file.dataset.previewName}}));
+    if(e.target.closest("[data-download-bundle]")) document.dispatchEvent(new CustomEvent("workspace-download",{detail:{}}));
     if(approval) document.dispatchEvent(new CustomEvent("workspace-approve", {detail:{id:approval.dataset.threadApproval,approve:approval.dataset.approve}}));
   });
 })();

@@ -22,6 +22,7 @@ DEFAULT_AGENTS = [
         ),
         "sort_order": 0,
         "tool_allowlist": [
+            "create_archive",
             "handoff_to_agent",
             "spawn_agents",
             "web_search",
@@ -53,6 +54,7 @@ DEFAULT_AGENTS = [
             "list_dir",
             "read_file",
             "write_file",
+            "create_archive",
             "echo",
             "handoff_to_agent",
             "run_shell",

@@ -40,6 +40,7 @@ def normalize_artifact_name(name: str) -> str:
 def guess_content_type(name: str) -> str:
     suffix = Path(name).suffix.lower()
     return {
+        ".zip": "application/zip",
         ".md": "text/markdown",
         ".json": "application/json",
         ".html": "text/html",

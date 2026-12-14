@@ -128,6 +128,10 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
                 raise LLMError("模型返回空内容或不完整工具调用，请检查模型与网关配置。")
             # Acceptance is scoped to explicit file delivery, never answer length.
             issues = await check_delivery(task_id, latest, kind, text) if mode == "task" else []
+            if "zip" in latest.lower() or "压缩包" in latest or "打包" in latest:
+                archive_names = await list_artifact_names(task_id)
+                if not any(n.lower().endswith(".zip") for n in archive_names):
+                    issues.append("压缩包尚未实际生成。必须调用 create_archive，并取得成功结果")
             if issues and not acceptance_retry and not force_final:
                 acceptance_retry = True
                 messages.extend([{"role": "assistant", "content": text}, {"role": "user",
