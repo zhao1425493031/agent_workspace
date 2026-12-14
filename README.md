@@ -39,7 +39,11 @@ node --test tests/frontend.test.cjs
 
 ```powershell
 cd C:\python\workspace\agent_workspace
+python -m venv .venv
+# 若 Activate.ps1 报「禁止运行脚本」，先执行下一行，或改用 activate.bat
+Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
 .\.venv\Scripts\Activate.ps1
+# 备选：.\.venv\Scripts\activate.bat
 python -m pip install -r requirements.txt
 python -m playwright install chromium   # 可选
 # 确认 .env：API_TOKEN、ADMIN_PASSWORD
