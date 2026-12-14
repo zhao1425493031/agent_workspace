@@ -7,9 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/assets/css/app.css?v=3.2.6">
-  <link rel="stylesheet" href="/assets/css/workspace.css?v=3.2.6">
-  <link rel="stylesheet" href="/assets/css/timeline.css?v=3.2.6">
+  <link rel="stylesheet" href="/assets/css/app.css?v=3.2.11">
+  <link rel="stylesheet" href="/assets/css/workspace.css?v=3.2.11">
+  <link rel="stylesheet" href="/assets/css/timeline.css?v=3.2.11">
 </head>
 <body>
   <div id="login-layer" class="login-layer hidden" inert>
@@ -440,11 +440,11 @@
         </div>
         <div class="panel grow" id="users-panel">
           <div class="col-head"><h3>用户管理</h3></div>
-          <form id="user-create-form" class="schedule-form" autocomplete="off">
-            <div class="composer-row">
+          <form id="user-create-form" class="user-create-form" autocomplete="off">
+            <div class="user-create-row">
               <input id="new-username" placeholder="用户名" required autocomplete="off">
               <input id="new-user-password" type="password" placeholder="密码" required autocomplete="new-password">
-              <select id="new-user-role">
+              <select id="new-user-role" aria-label="角色">
                 <option value="operator">operator</option>
                 <option value="viewer">viewer</option>
                 <option value="admin">admin</option>
@@ -463,7 +463,7 @@
 
   <dialog id="model-dialog">
     <form method="dialog" id="model-form">
-      <div class="dialog-head"><h2 id="model-dialog-title">添加模型</h2><button class="close" value="cancel" type="submit">×</button></div>
+      <div class="dialog-head"><h2 id="model-dialog-title">添加模型</h2><button class="close" value="cancel" type="button" data-dialog-cancel>×</button></div>
       <input type="hidden" id="model-id">
       <label>名称</label><input id="model-name" required>
       <label>接口地址</label><input id="model-base-url" required value="https://api.openai.com/v1">
@@ -472,13 +472,13 @@
       <label>Temperature</label><input id="model-temperature" type="number" step="0.1" value="0.2">
       <label>Max Tokens</label><input id="model-max-tokens" type="number" value="2048">
       <label class="check"><input id="model-default" type="checkbox"> 设为默认</label>
-      <div class="dialog-actions"><button class="ghost" value="cancel" type="submit">取消</button><button class="primary" id="save-model" value="default" type="submit">保存</button></div>
+      <div class="dialog-actions"><button class="ghost" value="cancel" type="button" data-dialog-cancel>取消</button><button class="primary" id="save-model" value="default" type="submit">保存</button></div>
     </form>
   </dialog>
 
   <dialog id="agent-dialog">
     <form method="dialog" id="agent-form">
-      <div class="dialog-head"><h2 id="agent-dialog-title">新建助手</h2><button class="close" value="cancel" type="submit">×</button></div>
+      <div class="dialog-head"><h2 id="agent-dialog-title">新建助手</h2><button class="close" value="cancel" type="button" data-dialog-cancel>×</button></div>
       <input type="hidden" id="agent-id">
       <label>名称</label><input id="agent-name" required>
       <label>简介</label><input id="agent-desc">
@@ -486,13 +486,13 @@
       <label>绑定模型</label><select id="agent-model"><option value="">默认模型</option></select>
       <label>工具白名单（逗号分隔，空=全部）</label><input id="agent-tools" placeholder="handoff_to_agent,web_search,write_file">
       <label class="check"><input id="agent-enabled" type="checkbox" checked> 启用</label>
-      <div class="dialog-actions"><button class="ghost" value="cancel" type="submit">取消</button><button class="primary" id="save-agent" value="default" type="submit">保存</button></div>
+      <div class="dialog-actions"><button class="ghost" value="cancel" type="button" data-dialog-cancel>取消</button><button class="primary" id="save-agent" value="default" type="submit">保存</button></div>
     </form>
   </dialog>
 
   <dialog id="tool-dialog">
     <form method="dialog" id="tool-form">
-      <div class="dialog-head"><h2 id="tool-dialog-title">新建工具</h2><button class="close" value="cancel" type="submit">×</button></div>
+      <div class="dialog-head"><h2 id="tool-dialog-title">新建工具</h2><button class="close" value="cancel" type="button" data-dialog-cancel>×</button></div>
       <input type="hidden" id="tool-id">
       <label>名称</label><input id="tool-name" required>
       <label>说明</label><textarea id="tool-desc" rows="3"></textarea>
@@ -500,13 +500,30 @@
       <label>风险</label><select id="tool-risk"><option value="read">read</option><option value="write">write</option><option value="admin">admin</option></select>
       <label>Config JSON</label><textarea id="tool-config" rows="3">{}</textarea>
       <label class="check"><input id="tool-enabled" type="checkbox" checked> 启用</label>
-      <div class="dialog-actions"><button class="ghost" value="cancel" type="submit">取消</button><button class="primary" id="save-tool" value="default" type="submit">保存</button></div>
+      <div class="dialog-actions"><button class="ghost" value="cancel" type="button" data-dialog-cancel>取消</button><button class="primary" id="save-tool" value="default" type="submit">保存</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="user-dialog">
+    <form method="dialog" id="user-form">
+      <div class="dialog-head"><h2 id="user-dialog-title">编辑用户</h2><button class="close" value="cancel" type="button" data-dialog-cancel>×</button></div>
+      <input type="hidden" id="edit-user-id">
+      <label>用户名</label><input id="edit-username" readonly>
+      <label>角色</label>
+      <select id="edit-user-role">
+        <option value="operator">operator</option>
+        <option value="viewer">viewer</option>
+        <option value="admin">admin</option>
+      </select>
+      <label>新密码（留空则不修改）</label><input id="edit-user-password" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore>
+      <label class="check"><input id="edit-user-enabled" type="checkbox" checked> 启用</label>
+      <div class="dialog-actions"><button class="ghost" value="cancel" type="button" data-dialog-cancel>取消</button><button class="primary" value="default" type="submit">保存</button></div>
     </form>
   </dialog>
 
   <dialog id="schedule-from-task-dialog">
     <form method="dialog" id="schedule-from-task-form">
-      <div class="dialog-head"><h2>设为定时任务</h2><button class="close" value="cancel" type="submit">×</button></div>
+      <div class="dialog-head"><h2>设为定时任务</h2><button class="close" value="cancel" type="button" data-dialog-cancel>×</button></div>
       <input type="hidden" id="sft-task-id">
       <label>定时名称</label><input id="sft-name" required>
       <label>任务标题</label><input id="sft-task-name" required>
@@ -519,15 +536,16 @@
         <button type="button" class="ghost tiny" data-cron="0 9 * * 1">每周一 09:00</button>
       </div>
       <input id="sft-cron" value="0 9 * * *" required>
-      <div class="dialog-actions"><button class="ghost" value="cancel" type="submit">取消</button><button class="primary" value="default" type="submit">创建定时</button></div>
+      <div class="dialog-actions"><button class="ghost" value="cancel" type="button" data-dialog-cancel>取消</button><button class="primary" value="default" type="submit">创建定时</button></div>
     </form>
   </dialog>
 
-  <script src="/assets/js/chat-ui.js?v=3.2.6"></script>
-  <script src="/assets/js/smooth-stream.js?v=3.2.6"></script>
-  <script src="/assets/js/timeline-ui.js?v=3.2.6"></script>
-  <script src="/assets/js/modules/auth.js?v=3.2.6"></script>
-  <script src="/assets/js/modules/settings-view.js?v=3.2.6"></script>
-  <script src="/assets/js/app.js?v=3.2.6"></script>
+  <script src="/assets/js/chat-ui.js?v=3.2.11"></script>
+  <script src="/assets/js/smooth-stream.js?v=3.2.11"></script>
+  <script src="/assets/js/timeline-ui.js?v=3.2.11"></script>
+  <script src="/assets/js/modules/auth.js?v=3.2.11"></script>
+  <script src="/assets/js/modules/paged-list.js?v=3.2.12"></script>
+  <script src="/assets/js/modules/settings-view.js?v=3.2.11"></script>
+  <script src="/assets/js/app.js?v=3.2.12"></script>
 </body>
 </html>

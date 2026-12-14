@@ -1061,88 +1061,130 @@ async function loadSkills() {
   } catch {
     skills = [];
   }
-  $("skills-list").innerHTML = skills.map((s) => `
-    <div class="manage-item">
-      <div>
-        <b>${escapeHtml(s.name)}</b>
-        <small>${escapeHtml(s.summary || s.id)}</small>
-      </div>
-    </div>
-  `).join("") || '<div class="empty">暂无技能包。可在 skills/ 目录添加 SKILL.md。</div>';
+  if (!window.AWPagedList) {
+    $("skills-list").innerHTML = skills.map((s) => `
+      <div class="manage-item"><div><b>${escapeHtml(s.name)}</b><small>${escapeHtml(s.summary || s.id)}</small></div></div>
+    `).join("") || '<div class="empty">暂无技能包。可在 skills/ 目录添加 SKILL.md。</div>';
+    return;
+  }
+  window.AWPagedList.set("skills-list", skills, {
+    placeholder: "检索技能…",
+    empty: "暂无技能包。可在 skills/ 目录添加 SKILL.md。",
+    filter: (s, q) => `${s.name} ${s.summary || ""} ${s.id || ""}`.toLowerCase().includes(q),
+    renderItems: (rows, el) => {
+      el.innerHTML = rows.map((s) => `
+        <div class="manage-item">
+          <div>
+            <b>${escapeHtml(s.name)}</b>
+            <small>${escapeHtml(s.summary || s.id)}</small>
+          </div>
+        </div>`).join("");
+    },
+  });
 }
 
 function renderAgents() {
-  $("agent-manage-list").innerHTML = agents.map((agent) => `
-    <div class="manage-item">
-      <div>
-        <b>${escapeHtml(agentLabel(agent.name))}</b>
-        <small>${escapeHtml(agent.description || "")}</small>
-        <small>工具：${(agent.tool_allowlist || []).join(", ") || "全部启用工具"}</small>
-      </div>
-      <div class="manage-actions">
-        <button class="ghost" data-edit-agent="${escapeHtml(agent.id)}">编辑</button>
-        <button class="ghost danger" data-del-agent="${escapeHtml(agent.id)}">删除</button>
-      </div>
-    </div>`).join("") || '<div class="empty">暂无助手</div>';
-  $("agent-manage-list").querySelectorAll("[data-edit-agent]").forEach((btn) => {
-    btn.addEventListener("click", () => openAgentDialog(agents.find((a) => a.id === btn.dataset.editAgent)));
-  });
-  $("agent-manage-list").querySelectorAll("[data-del-agent]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      if (!confirm("删除该助手？")) return;
-      await api(`/api/agents/${btn.dataset.delAgent}`, { method: "DELETE" });
-      await loadCatalog();
-    });
+  if (!window.AWPagedList) return;
+  window.AWPagedList.set("agent-manage-list", agents, {
+    placeholder: "检索助手…",
+    empty: "暂无助手",
+    filter: (agent, q) => `${agentLabel(agent.name)} ${agent.description || ""} ${(agent.tool_allowlist || []).join(" ")}`.toLowerCase().includes(q),
+    renderItems: (rows, el) => {
+      el.innerHTML = rows.map((agent) => `
+        <div class="manage-item">
+          <div>
+            <b>${escapeHtml(agentLabel(agent.name))}</b>
+            <small>${escapeHtml(agent.description || "")}</small>
+            <small>工具：${(agent.tool_allowlist || []).join(", ") || "全部启用工具"}</small>
+          </div>
+          <div class="manage-actions">
+            <button class="ghost" data-edit-agent="${escapeHtml(agent.id)}">编辑</button>
+            <button class="ghost danger" data-del-agent="${escapeHtml(agent.id)}">删除</button>
+          </div>
+        </div>`).join("");
+    },
+    bind: (el) => {
+      el.querySelectorAll("[data-edit-agent]").forEach((btn) => {
+        btn.addEventListener("click", () => openAgentDialog(agents.find((a) => a.id === btn.dataset.editAgent)));
+      });
+      el.querySelectorAll("[data-del-agent]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          if (!confirm("删除该助手？")) return;
+          await api(`/api/agents/${btn.dataset.delAgent}`, { method: "DELETE" });
+          await loadCatalog();
+        });
+      });
+    },
   });
 }
 
 function renderTools() {
-  $("tool-manage-list").innerHTML = tools.map((tool) => `
-    <div class="manage-item">
-      <div>
-        <b>${escapeHtml(toolLabel(tool.name))}</b>
-        <small>${escapeHtml(tool.description || "")}</small>
-        <small>${escapeHtml(tool.kind)} · ${escapeHtml(tool.risk_level)} · ${tool.enabled ? "启用" : "停用"}</small>
-      </div>
-      <div class="manage-actions">
-        <button class="ghost" data-edit-tool="${escapeHtml(tool.id)}">编辑</button>
-        <button class="ghost danger" data-del-tool="${escapeHtml(tool.id)}">删除</button>
-      </div>
-    </div>`).join("") || '<div class="empty">暂无工具</div>';
-  $("tool-manage-list").querySelectorAll("[data-edit-tool]").forEach((btn) => {
-    btn.addEventListener("click", () => openToolDialog(tools.find((t) => t.id === btn.dataset.editTool)));
-  });
-  $("tool-manage-list").querySelectorAll("[data-del-tool]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      if (!confirm("删除该工具？")) return;
-      await api(`/api/tools/${btn.dataset.delTool}`, { method: "DELETE" });
-      await loadCatalog();
-    });
+  if (!window.AWPagedList) return;
+  window.AWPagedList.set("tool-manage-list", tools, {
+    placeholder: "检索工具…",
+    empty: "暂无工具",
+    filter: (tool, q) => `${toolLabel(tool.name)} ${tool.description || ""} ${tool.kind || ""} ${tool.risk_level || ""}`.toLowerCase().includes(q),
+    renderItems: (rows, el) => {
+      el.innerHTML = rows.map((tool) => `
+        <div class="manage-item">
+          <div>
+            <b>${escapeHtml(toolLabel(tool.name))}</b>
+            <small>${escapeHtml(tool.description || "")}</small>
+            <small>${escapeHtml(tool.kind)} · ${escapeHtml(tool.risk_level)} · ${tool.enabled ? "启用" : "停用"}</small>
+          </div>
+          <div class="manage-actions">
+            <button class="ghost" data-edit-tool="${escapeHtml(tool.id)}">编辑</button>
+            <button class="ghost danger" data-del-tool="${escapeHtml(tool.id)}">删除</button>
+          </div>
+        </div>`).join("");
+    },
+    bind: (el) => {
+      el.querySelectorAll("[data-edit-tool]").forEach((btn) => {
+        btn.addEventListener("click", () => openToolDialog(tools.find((t) => t.id === btn.dataset.editTool)));
+      });
+      el.querySelectorAll("[data-del-tool]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          if (!confirm("删除该工具？")) return;
+          await api(`/api/tools/${btn.dataset.delTool}`, { method: "DELETE" });
+          await loadCatalog();
+        });
+      });
+    },
   });
 }
 
 function renderModels() {
-  $("model-list").innerHTML = models.map((model) => `
-    <div class="manage-item">
-      <div>
-        <b>${escapeHtml(model.name)} ${model.is_default ? "· 默认" : ""}</b>
-        <small>${escapeHtml(model.base_url)} · ${escapeHtml(model.model_name)}</small>
-        <small>${model.has_api_key ? escapeHtml(model.api_key_masked) : "未设置 Key"}</small>
-      </div>
-      <div class="manage-actions">
-        <button class="ghost" data-edit-model="${escapeHtml(model.id)}">编辑</button>
-        <button class="ghost danger" data-del-model="${escapeHtml(model.id)}">删除</button>
-      </div>
-    </div>`).join("") || '<div class="empty">添加模型服务后即可开始真实处理</div>';
-  $("model-list").querySelectorAll("[data-edit-model]").forEach((btn) => {
-    btn.addEventListener("click", () => openModelDialog(models.find((m) => m.id === btn.dataset.editModel)));
-  });
-  $("model-list").querySelectorAll("[data-del-model]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      if (!confirm("删除该模型？")) return;
-      await api(`/api/models/${btn.dataset.delModel}`, { method: "DELETE" });
-      await loadCatalog();
-    });
+  if (!window.AWPagedList) return;
+  window.AWPagedList.set("model-list", models, {
+    placeholder: "检索模型…",
+    empty: "添加模型服务后即可开始真实处理",
+    filter: (model, q) => `${model.name} ${model.base_url || ""} ${model.model_name || ""}`.toLowerCase().includes(q),
+    renderItems: (rows, el) => {
+      el.innerHTML = rows.map((model) => `
+        <div class="manage-item">
+          <div>
+            <b>${escapeHtml(model.name)} ${model.is_default ? "· 默认" : ""}</b>
+            <small>${escapeHtml(model.base_url)} · ${escapeHtml(model.model_name)}</small>
+            <small>${model.has_api_key ? escapeHtml(model.api_key_masked) : "未设置 Key"}</small>
+          </div>
+          <div class="manage-actions">
+            <button class="ghost" data-edit-model="${escapeHtml(model.id)}">编辑</button>
+            <button class="ghost danger" data-del-model="${escapeHtml(model.id)}">删除</button>
+          </div>
+        </div>`).join("");
+    },
+    bind: (el) => {
+      el.querySelectorAll("[data-edit-model]").forEach((btn) => {
+        btn.addEventListener("click", () => openModelDialog(models.find((m) => m.id === btn.dataset.editModel)));
+      });
+      el.querySelectorAll("[data-del-model]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          if (!confirm("删除该模型？")) return;
+          await api(`/api/models/${btn.dataset.delModel}`, { method: "DELETE" });
+          await loadCatalog();
+        });
+      });
+    },
   });
 }
 
@@ -1258,7 +1300,7 @@ async function loadOps() {
   const [metrics, schedules, audit, monitor] = await Promise.all([
     api("/api/metrics/json"),
     api("/api/schedules"),
-    api("/api/audit?limit=40"),
+    api("/api/audit?limit=200"),
     api("/api/monitor")
   ]);
   const c = metrics.counters || {};
@@ -1276,48 +1318,64 @@ async function loadOps() {
   renderResources("monitor-resources", monitor.resources);
   $("monitor-hints").innerHTML = (monitor.hints || []).map((h) => `<li>${escapeHtml(h)}</li>`).join("");
 
-  $("schedule-list").innerHTML = schedules.map((s) => `
-    <div class="manage-item">
-      <div>
-        <b>${escapeHtml(s.name)}</b>
-        <small>${escapeHtml(cronLabel(s.cron))} · ${escapeHtml(s.cron)} · ${escapeHtml(agentLabel(s.agent))}</small>
-        <small>${s.enabled ? "启用中" : "已停用"} · 上次：${s.last_run_at ? escapeHtml(formatDateTime(s.last_run_at)) : "尚未执行"}</small>
-        <small>${escapeHtml(s.task_name || "")}</small>
-      </div>
-      <div class="manage-actions">
-        <button class="ghost" data-toggle-sched="${escapeHtml(s.id)}" data-enabled="${s.enabled ? "1" : "0"}">${s.enabled ? "停用" : "启用"}</button>
-        <button class="ghost danger" data-del-sched="${escapeHtml(s.id)}">删除</button>
-      </div>
-    </div>
-  `).join("") || '<div class="empty">还没有定时任务。可从历史任务点「定时」，或在上方新建。</div>';
-
-  $("schedule-list").querySelectorAll("[data-toggle-sched]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const enabled = btn.dataset.enabled !== "1";
-      await api(`/api/schedules/${btn.dataset.toggleSched}`, {
-        method: "PATCH",
-        body: JSON.stringify({ enabled })
-      });
-      await loadOps();
+  if (window.AWPagedList) {
+    window.AWPagedList.set("schedule-list", schedules, {
+      placeholder: "检索定时任务…",
+      empty: "还没有定时任务。可从历史任务点「定时」，或在上方新建。",
+      filter: (s, q) => `${s.name} ${s.cron || ""} ${s.agent || ""} ${s.task_name || ""} ${cronLabel(s.cron)}`.toLowerCase().includes(q),
+      renderItems: (rows, el) => {
+        el.innerHTML = rows.map((s) => `
+          <div class="manage-item">
+            <div>
+              <b>${escapeHtml(s.name)}</b>
+              <small>${escapeHtml(cronLabel(s.cron))} · ${escapeHtml(s.cron)} · ${escapeHtml(agentLabel(s.agent))}</small>
+              <small>${s.enabled ? "启用中" : "已停用"} · 上次：${s.last_run_at ? escapeHtml(formatDateTime(s.last_run_at)) : "尚未执行"}</small>
+              <small>${escapeHtml(s.task_name || "")}</small>
+            </div>
+            <div class="manage-actions">
+              <button class="ghost" data-toggle-sched="${escapeHtml(s.id)}" data-enabled="${s.enabled ? "1" : "0"}">${s.enabled ? "停用" : "启用"}</button>
+              <button class="ghost danger" data-del-sched="${escapeHtml(s.id)}">删除</button>
+            </div>
+          </div>`).join("");
+      },
+      bind: (el) => {
+        el.querySelectorAll("[data-toggle-sched]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const enabled = btn.dataset.enabled !== "1";
+            await api(`/api/schedules/${btn.dataset.toggleSched}`, {
+              method: "PATCH",
+              body: JSON.stringify({ enabled })
+            });
+            await loadOps();
+          });
+        });
+        el.querySelectorAll("[data-del-sched]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            if (!confirm("删除该定时任务？")) return;
+            await api(`/api/schedules/${btn.dataset.delSched}`, { method: "DELETE" });
+            await loadOps();
+          });
+        });
+      },
     });
-  });
-  $("schedule-list").querySelectorAll("[data-del-sched]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      if (!confirm("删除该定时任务？")) return;
-      await api(`/api/schedules/${btn.dataset.delSched}`, { method: "DELETE" });
-      await loadOps();
-    });
-  });
 
-  $("audit-list").innerHTML = audit.map((row) => `
-    <div class="manage-item">
-      <div>
-        <b>${escapeHtml(row.action)}</b>
-        <small>${escapeHtml(row.actor || "-")} · ${escapeHtml(row.role || "-")} · ${escapeHtml(row.resource || "")}</small>
-        <small>${escapeHtml(formatDateTime(row.created_at))} · ${escapeHtml(row.detail || "")}</small>
-      </div>
-    </div>
-  `).join("") || '<div class="empty">暂无审计记录</div>';
+    window.AWPagedList.set("audit-list", audit, {
+      placeholder: "检索审计日志…",
+      empty: "暂无审计记录",
+      pageSize: 20,
+      filter: (row, q) => `${row.action || ""} ${row.actor || ""} ${row.role || ""} ${row.resource || ""} ${row.detail || ""}`.toLowerCase().includes(q),
+      renderItems: (rows, el) => {
+        el.innerHTML = rows.map((row) => `
+          <div class="manage-item">
+            <div>
+              <b>${escapeHtml(row.action)}</b>
+              <small>${escapeHtml(row.actor || "-")} · ${escapeHtml(row.role || "-")} · ${escapeHtml(row.resource || "")}</small>
+              <small>${escapeHtml(formatDateTime(row.created_at))} · ${escapeHtml(row.detail || "")}</small>
+            </div>
+          </div>`).join("");
+      },
+    });
+  }
 }
 
 function openModelDialog(model) {
@@ -1529,6 +1587,13 @@ $("schedule-from-task-form")?.addEventListener("submit", async (event) => {
   }
 });
 
+document.querySelectorAll("[data-dialog-cancel]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const dialog = btn.closest("dialog");
+    if (dialog) dialog.close("cancel");
+  });
+});
+
 $("new-model-btn").addEventListener("click", () => openModelDialog(null));
 $("model-form").addEventListener("submit", async (event) => {
   if (event.submitter?.value === "cancel") return;
@@ -1636,85 +1701,154 @@ async function loadComments(taskId) {
 
 async function loadApprovals() {
   const items = await api("/api/tasks/approvals/pending");
-  $("approvals-list").innerHTML = items.map((a) => `
-    <div class="manage-item">
-      <div>
-        <b>${escapeHtml(toolLabel(a.tool_name))}</b>
-        <small>任务 ${escapeHtml(shortId(a.task_id))} · ${escapeHtml(formatDateTime(a.created_at))}</small>
-        <small>${escapeHtml(a.reason || "")}</small>
-      </div>
-      <div class="manage-actions">
-        <button class="ghost" data-open-task="${escapeHtml(a.task_id)}">打开</button>
-        <button class="ghost danger" data-decide="0" data-id="${escapeHtml(a.id)}">拒绝</button>
-        <button class="primary" data-decide="1" data-id="${escapeHtml(a.id)}">批准</button>
-      </div>
-    </div>
-  `).join("") || '<div class="empty">没有待审批事项</div>';
-  $("approvals-list").querySelectorAll("[data-open-task]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      switchView("run");
-      openTask(btn.dataset.openTask).catch(console.error);
-    });
-  });
-  $("approvals-list").querySelectorAll("[data-decide]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      await api(`/api/tasks/approvals/${btn.dataset.id}/decide?approve=${btn.dataset.decide === "1"}`, { method: "POST" });
-      await loadApprovals();
-    });
+  if (!window.AWPagedList) return;
+  window.AWPagedList.set("approvals-list", items, {
+    placeholder: "检索审批…",
+    empty: "没有待审批事项",
+    filter: (a, q) => `${toolLabel(a.tool_name)} ${a.task_id || ""} ${a.reason || ""}`.toLowerCase().includes(q),
+    renderItems: (rows, el) => {
+      el.innerHTML = rows.map((a) => `
+        <div class="manage-item">
+          <div>
+            <b>${escapeHtml(toolLabel(a.tool_name))}</b>
+            <small>任务 ${escapeHtml(shortId(a.task_id))} · ${escapeHtml(formatDateTime(a.created_at))}</small>
+            <small>${escapeHtml(a.reason || "")}</small>
+          </div>
+          <div class="manage-actions">
+            <button class="ghost" data-open-task="${escapeHtml(a.task_id)}">打开</button>
+            <button class="ghost danger" data-decide="0" data-id="${escapeHtml(a.id)}">拒绝</button>
+            <button class="primary" data-decide="1" data-id="${escapeHtml(a.id)}">批准</button>
+          </div>
+        </div>`).join("");
+    },
+    bind: (el) => {
+      el.querySelectorAll("[data-open-task]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          switchView("run");
+          openTask(btn.dataset.openTask).catch(console.error);
+        });
+      });
+      el.querySelectorAll("[data-decide]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          await api(`/api/tasks/approvals/${btn.dataset.id}/decide?approve=${btn.dataset.decide === "1"}`, { method: "POST" });
+          await loadApprovals();
+        });
+      });
+    },
   });
 }
 
 async function loadMemory(q = "") {
   const query = q || ($("memory-query")?.value || "").trim();
-  const path = query ? `/api/memory?q=${encodeURIComponent(query)}` : "/api/memory";
+  const path = query ? `/api/memory?q=${encodeURIComponent(query)}&limit=200` : "/api/memory?limit=200";
   const items = await api(path);
-  $("memory-list").innerHTML = items.map((m) => `
-    <div class="manage-item">
-      <div>
-        <b>${escapeHtml(m.title || "(无标题)")}</b>
-        <small>${escapeHtml((m.summary || "").slice(0, 240))}</small>
-        <small>${escapeHtml(formatDateTime(m.created_at))}${m.score != null ? ` · sim=${Number(m.score).toFixed(3)}` : ""}</small>
-      </div>
-      <div class="manage-actions">
-        <button class="ghost danger" data-del-mem="${escapeHtml(m.id)}">删除</button>
-      </div>
-    </div>
-  `).join("") || '<div class="empty">暂无记忆条目</div>';
-  $("memory-list").querySelectorAll("[data-del-mem]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      if (!confirm("删除该记忆？")) return;
-      await api(`/api/memory/${btn.dataset.delMem}`, { method: "DELETE" });
-      await loadMemory();
-    });
+  if (!window.AWPagedList) return;
+  window.AWPagedList.set("memory-list", items, {
+    searchable: false,
+    empty: "暂无记忆条目",
+    renderItems: (rows, el) => {
+      el.innerHTML = rows.map((m) => `
+        <div class="manage-item">
+          <div>
+            <b>${escapeHtml(m.title || "(无标题)")}</b>
+            <small>${escapeHtml((m.summary || "").slice(0, 240))}</small>
+            <small>${escapeHtml(formatDateTime(m.created_at))}${m.score != null ? ` · sim=${Number(m.score).toFixed(3)}` : ""}</small>
+          </div>
+          <div class="manage-actions">
+            <button class="ghost danger" data-del-mem="${escapeHtml(m.id)}">删除</button>
+          </div>
+        </div>`).join("");
+    },
+    bind: (el) => {
+      el.querySelectorAll("[data-del-mem]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          if (!confirm("删除该记忆？")) return;
+          await api(`/api/memory/${btn.dataset.delMem}`, { method: "DELETE" });
+          await loadMemory();
+        });
+      });
+    },
   });
 }
 
 async function loadEvals() {
   const cases = await api("/api/evals/cases");
-  $("evals-list").innerHTML = cases.map((c) => `
-    <div class="manage-item">
-      <div>
-        <b>${escapeHtml(c.id || c.name)}</b>
-        <small>${escapeHtml(c.name)}</small>
-        <small>${escapeHtml(c.agent)} · ${escapeHtml(c.mode)} · 期望后缀：${escapeHtml((c.expect_artifacts_suffix || []).join(", ") || "任意产物")}</small>
-      </div>
-    </div>
-  `).join("") || '<div class="empty">没有评测用例</div>';
+  if (!window.AWPagedList) return;
+  window.AWPagedList.set("evals-list", cases, {
+    placeholder: "检索评测用例…",
+    empty: "没有评测用例",
+    filter: (c, q) => `${c.id || ""} ${c.name || ""} ${c.agent || ""} ${c.mode || ""}`.toLowerCase().includes(q),
+    renderItems: (rows, el) => {
+      el.innerHTML = rows.map((c) => `
+        <div class="manage-item">
+          <div>
+            <b>${escapeHtml(c.id || c.name)}</b>
+            <small>${escapeHtml(c.name)}</small>
+            <small>${escapeHtml(c.agent)} · ${escapeHtml(c.mode)} · 期望后缀：${escapeHtml((c.expect_artifacts_suffix || []).join(", ") || "任意产物")}</small>
+          </div>
+        </div>`).join("");
+    },
+  });
+}
+
+function openUserDialog(user) {
+  if (!user) return;
+  $("user-dialog-title").textContent = "编辑用户";
+  $("edit-user-id").value = user.id || "";
+  $("edit-username").value = user.username || "";
+  $("edit-user-role").value = user.role || "operator";
+  $("edit-user-password").value = "";
+  $("edit-user-enabled").checked = !!user.enabled;
+  $("user-dialog").showModal();
 }
 
 async function loadUsers() {
   const list = $("users-list");
-  if (!list) return;
+  if (!list || !window.AWPagedList) return;
   try {
     const users = await api("/api/users");
-    list.innerHTML = users.map((u) => `
-      <div class="manage-item">
-        <div>
-          <b>${escapeHtml(u.username)}</b>
-          <small>${escapeHtml(u.role)} · ${u.enabled ? "启用" : "停用"}</small>
-        </div>
-      </div>`).join("");
     $("users-panel")?.classList.remove("hidden");
+    window.AWPagedList.set("users-list", users, {
+      placeholder: "检索用户…",
+      empty: "暂无用户",
+      filter: (u, q) => `${u.username || ""} ${u.role || ""} ${u.enabled ? "启用" : "停用"}`.toLowerCase().includes(q),
+      renderItems: (rows, el) => {
+        el.innerHTML = rows.map((u) => {
+          const self = currentUser && (currentUser.id === u.id || currentUser.username === u.username);
+          return `
+          <div class="manage-item">
+            <div>
+              <b>${escapeHtml(u.username)}${self ? " · 当前" : ""}</b>
+              <small>${escapeHtml(u.role)} · ${u.enabled ? "启用" : "停用"}</small>
+            </div>
+            <div class="manage-actions">
+              <button class="ghost" data-edit-user="${escapeHtml(u.id)}">编辑</button>
+              <button class="ghost danger" data-del-user="${escapeHtml(u.id)}" ${self ? "disabled title=\"不能删除当前登录用户\"" : ""}>删除</button>
+            </div>
+          </div>`;
+        }).join("");
+      },
+      bind: (el) => {
+        el.querySelectorAll("[data-edit-user]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const user = users.find((u) => u.id === btn.dataset.editUser);
+            openUserDialog(user);
+          });
+        });
+        el.querySelectorAll("[data-del-user]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            if (btn.disabled) return;
+            if (!confirm("删除该用户？此操作不可恢复。")) return;
+            try {
+              await api(`/api/users/${btn.dataset.delUser}`, { method: "DELETE" });
+              await loadUsers();
+            } catch (e) {
+              alert(e.message);
+            }
+          });
+        });
+      },
+    });
   } catch {
     list.innerHTML = '<div class="empty">仅管理员可查看用户列表</div>';
   }
@@ -1882,6 +2016,27 @@ $("user-create-form")?.addEventListener("submit", async (event) => {
     $("new-username").value = "";
     $("new-user-password").value = "";
     await loadUsers();
+  } catch (e) {
+    alert(e.message);
+  }
+});
+
+$("user-form")?.addEventListener("submit", async (event) => {
+  if (event.submitter?.value === "cancel") return;
+  event.preventDefault();
+  const id = $("edit-user-id").value;
+  if (!id) return;
+  const payload = {
+    role: $("edit-user-role").value,
+    enabled: $("edit-user-enabled").checked
+  };
+  const password = $("edit-user-password").value;
+  if (password) payload.password = password;
+  try {
+    await api(`/api/users/${id}`, { method: "PATCH", body: JSON.stringify(payload) });
+    $("user-dialog").close();
+    await loadUsers();
+    await refreshMe();
   } catch (e) {
     alert(e.message);
   }

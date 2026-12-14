@@ -36,6 +36,12 @@ class UserCreate(BaseModel):
     role: str = Field(default="operator", max_length=32)
 
 
+class UserUpdate(BaseModel):
+    role: str | None = Field(default=None, max_length=32)
+    password: str | None = Field(default=None, min_length=4, max_length=128)
+    enabled: bool | None = None
+
+
 def _map_oidc_role(claims: dict) -> str:
     settings = get_settings()
     claim_key = settings.oidc_role_claim or "groups"
@@ -260,6 +266,57 @@ async def create_user(
     return {"id": user.id, "username": user.username, "role": user.role, "enabled": True}
 
 
+@router.patch("/api/users/{user_id}", dependencies=[Depends(require_roles("admin"))])
+async def update_user(
+    user_id: str, payload: UserUpdate, request: Request, session: AsyncSession = Depends(get_db)
+):
+    user = await session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    changed: list[str] = []
+    if payload.role is not None:
+        role = payload.role.strip() or "operator"
+        if role not in {"admin", "operator", "viewer"}:
+            raise HTTPException(status_code=422, detail="角色必须是 admin/operator/viewer")
+        if user.role != role:
+            user.role = role
+            changed.append(f"role={role}")
+    if payload.password:
+        user.password_hash = auth_service.hash_password(payload.password)
+        changed.append("password")
+    if payload.enabled is not None:
+        new_enabled = 1 if payload.enabled else 0
+        if user.enabled != new_enabled:
+            user.enabled = new_enabled
+            changed.append("enabled" if new_enabled else "disabled")
+            if not new_enabled:
+                from sqlalchemy import delete
+
+                await session.execute(delete(UserSession).where(UserSession.user_id == user_id))
+    if not changed:
+        return {
+            "id": user.id,
+            "username": user.username,
+            "role": user.role,
+            "enabled": bool(user.enabled),
+        }
+    await session.commit()
+    actor = actor_from_request(request)
+    await write_audit(
+        action="user.update",
+        actor=actor.actor,
+        role=actor.role,
+        resource=user_id,
+        detail=f"{user.username}:{','.join(changed)}",
+    )
+    return {
+        "id": user.id,
+        "username": user.username,
+        "role": user.role,
+        "enabled": bool(user.enabled),
+    }
+
+
 @router.post("/api/users/{user_id}/disable", dependencies=[Depends(require_roles("admin"))])
 async def disable_user(user_id: str, request: Request, session: AsyncSession = Depends(get_db)):
     user = await session.get(User, user_id)
@@ -277,6 +334,56 @@ async def disable_user(user_id: str, request: Request, session: AsyncSession = D
         role=actor.role,
         resource=user_id,
         detail=user.username,
+    )
+    return {"ok": True}
+
+
+@router.post("/api/users/{user_id}/enable", dependencies=[Depends(require_roles("admin"))])
+async def enable_user(user_id: str, request: Request, session: AsyncSession = Depends(get_db)):
+    user = await session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    user.enabled = 1
+    await session.commit()
+    actor = actor_from_request(request)
+    await write_audit(
+        action="user.enable",
+        actor=actor.actor,
+        role=actor.role,
+        resource=user_id,
+        detail=user.username,
+    )
+    return {"ok": True}
+
+
+@router.delete("/api/users/{user_id}", dependencies=[Depends(require_roles("admin"))])
+async def delete_user(user_id: str, request: Request, session: AsyncSession = Depends(get_db)):
+    user = await session.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    self_id = getattr(request.state, "user_id", None)
+    if self_id and self_id == user_id:
+        raise HTTPException(status_code=400, detail="不能删除当前登录用户")
+    from sqlalchemy import delete, func
+
+    admin_count = (
+        await session.execute(
+            select(func.count()).select_from(User).where(User.role == "admin", User.enabled == 1)
+        )
+    ).scalar_one()
+    if user.role == "admin" and user.enabled and int(admin_count or 0) <= 1:
+        raise HTTPException(status_code=400, detail="不能删除唯一启用的管理员")
+    username = user.username
+    await session.execute(delete(UserSession).where(UserSession.user_id == user_id))
+    await session.delete(user)
+    await session.commit()
+    actor = actor_from_request(request)
+    await write_audit(
+        action="user.delete",
+        actor=actor.actor,
+        role=actor.role,
+        resource=user_id,
+        detail=username,
     )
     return {"ok": True}
 
