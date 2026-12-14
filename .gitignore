@@ -4,6 +4,9 @@ __pycache__/
 .env
 data/*.db
 data/*.db-*
+data/artifacts/
+data/workspace/**
+!data/workspace/README.md
 *.log
 .pytest_cache/
 .mypy_cache/

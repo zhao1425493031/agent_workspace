@@ -4,7 +4,8 @@ if __name__ == "__main__":
     import uvicorn
 
     settings = get_settings()
-    reload_enabled = settings.reload and settings.app_env == "development"
+    # Windows 下 reload 容易残留旧 Worker 抢同一 SQLite；默认尊重 .env 的 RELOAD
+    reload_enabled = bool(settings.reload) and settings.app_env == "development"
     uvicorn.run(
         "backend.main:app",
         host=settings.host,

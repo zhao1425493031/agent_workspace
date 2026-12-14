@@ -1,0 +1,111 @@
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.api.deps import get_db
+from backend.core.config import get_settings
+from backend.schemas.catalog import (
+    AgentCreate,
+    AgentRead,
+    AgentUpdate,
+    ModelConfigCreate,
+    ModelConfigRead,
+    ModelConfigUpdate,
+    SettingsRead,
+    ToolCreate,
+    ToolRead,
+    ToolUpdate,
+)
+from backend.services.catalog_service import CatalogService
+
+router = APIRouter(tags=["catalog"])
+
+
+@router.get("/api/settings", response_model=SettingsRead)
+async def get_settings_api() -> SettingsRead:
+    settings = get_settings()
+    return SettingsRead(
+        app_version=settings.app_version,
+        app_env=settings.app_env,
+        db_dialect=settings.db_dialect,
+        executor_mode=settings.executor_mode,
+        task_timeout_sec=settings.task_timeout_sec,
+        task_max_attempts=settings.task_max_attempts,
+        agent_max_steps=settings.agent_max_steps,
+        auto_approve_write_tools=settings.auto_approve_write_tools,
+    )
+
+
+@router.get("/api/models", response_model=list[ModelConfigRead])
+async def list_models(session: AsyncSession = Depends(get_db)) -> list[ModelConfigRead]:
+    return await CatalogService(session).list_models()
+
+
+@router.post("/api/models", response_model=ModelConfigRead, status_code=201)
+async def create_model(
+    payload: ModelConfigCreate, session: AsyncSession = Depends(get_db)
+) -> ModelConfigRead:
+    return await CatalogService(session).create_model(payload)
+
+
+@router.patch("/api/models/{model_id}", response_model=ModelConfigRead)
+async def update_model(
+    model_id: str, payload: ModelConfigUpdate, session: AsyncSession = Depends(get_db)
+) -> ModelConfigRead:
+    return await CatalogService(session).update_model(model_id, payload)
+
+
+@router.delete("/api/models/{model_id}", status_code=204)
+async def delete_model(model_id: str, session: AsyncSession = Depends(get_db)) -> None:
+    await CatalogService(session).delete_model(model_id)
+
+
+@router.get("/api/agents", response_model=list[AgentRead])
+async def list_agents(
+    enabled_only: bool = False, session: AsyncSession = Depends(get_db)
+) -> list[AgentRead]:
+    return await CatalogService(session).list_agents(enabled_only=enabled_only)
+
+
+@router.post("/api/agents", response_model=AgentRead, status_code=201)
+async def create_agent(
+    payload: AgentCreate, session: AsyncSession = Depends(get_db)
+) -> AgentRead:
+    return await CatalogService(session).create_agent(payload)
+
+
+@router.patch("/api/agents/{agent_id}", response_model=AgentRead)
+async def update_agent(
+    agent_id: str, payload: AgentUpdate, session: AsyncSession = Depends(get_db)
+) -> AgentRead:
+    return await CatalogService(session).update_agent(agent_id, payload)
+
+
+@router.delete("/api/agents/{agent_id}", status_code=204)
+async def delete_agent(agent_id: str, session: AsyncSession = Depends(get_db)) -> None:
+    await CatalogService(session).delete_agent(agent_id)
+
+
+@router.get("/api/tools", response_model=list[ToolRead])
+async def list_tools(session: AsyncSession = Depends(get_db)) -> list[ToolRead]:
+    return await CatalogService(session).list_tools()
+
+
+@router.post("/api/tools", response_model=ToolRead, status_code=201)
+async def create_tool(
+    payload: ToolCreate, session: AsyncSession = Depends(get_db)
+) -> ToolRead:
+    return await CatalogService(session).create_tool(payload)
+
+
+@router.patch("/api/tools/{tool_id}", response_model=ToolRead)
+async def update_tool(
+    tool_id: str, payload: ToolUpdate, session: AsyncSession = Depends(get_db)
+) -> ToolRead:
+    return await CatalogService(session).update_tool(tool_id, payload)
+
+
+@router.delete("/api/tools/{tool_id}", status_code=204)
+async def delete_tool(tool_id: str, session: AsyncSession = Depends(get_db)) -> None:
+    await CatalogService(session).delete_tool(tool_id)

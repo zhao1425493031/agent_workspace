@@ -45,6 +45,7 @@ class TaskRepository:
             "pending": counts.get("pending", 0),
             "queued": counts.get("queued", 0),
             "running": counts.get("running", 0),
+            "waiting_approval": counts.get("waiting_approval", 0),
             "completed": counts.get("completed", 0),
             "failed": counts.get("failed", 0),
             "cancelled": counts.get("cancelled", 0),

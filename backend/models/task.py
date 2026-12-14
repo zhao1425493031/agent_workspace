@@ -11,6 +11,7 @@ TASK_STATUSES = (
     "pending",
     "queued",
     "running",
+    "waiting_approval",
     "cancelling",
     "cancelled",
     "completed",

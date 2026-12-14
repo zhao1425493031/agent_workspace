@@ -22,10 +22,23 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls,
+        init_settings,
+        env_settings,
+        dotenv_settings,
+        file_secret_settings,
+    ):
+        # Prefer project .env over ambient process env for local single-user runs.
+        return init_settings, dotenv_settings, env_settings, file_secret_settings
+
     app_name: str = "Agent Workspace"
-    app_version: str = "1.0.0"
+    app_version: str = "2.0.0"
     app_env: Literal["development", "production"] = "development"
     debug: bool = False
+    secret_key: str = "dev-change-me-agent-workspace-secret"
 
     host: str = "127.0.0.1"
     port: int = 8000
@@ -53,9 +66,24 @@ class Settings(BaseSettings):
     worker_heartbeat_sec: int = 20
     task_timeout_sec: int = 300
     task_max_attempts: int = 3
-    executor_mode: Literal["demo"] = "demo"
+    executor_mode: Literal["demo", "llm", "auto"] = "demo"
+    llm_timeout_sec: float = 120.0
+    agent_max_steps: int = 12
+    approval_timeout_sec: int = 180
+    workspace_sandbox_dir: Path = DATA_DIR / "workspace"
+    auto_approve_write_tools: bool = False
 
     cors_origins: str = Field(default="*")
+
+    @field_validator("workspace_sandbox_dir", mode="before")
+    @classmethod
+    def _expand_sandbox(cls, value: object) -> object:
+        if value is None or value == "":
+            return DATA_DIR / "workspace"
+        path = Path(str(value))
+        if not path.is_absolute():
+            return ROOT_DIR / path
+        return path
 
     @field_validator("db_sqlite_path", mode="before")
     @classmethod

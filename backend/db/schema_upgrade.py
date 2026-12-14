@@ -49,24 +49,46 @@ NEW_TASK_COLUMNS: dict[str, dict[str, str]] = {
 }
 
 
+NEW_AGENT_COLUMNS: dict[str, dict[str, str]] = {
+    "tool_allowlist": {
+        "sqlite": "TEXT NOT NULL DEFAULT '[]'",
+        "mysql": "TEXT NOT NULL",
+        "postgresql": "TEXT NOT NULL DEFAULT '[]'",
+    },
+}
+
+
 async def ensure_schema(engine: AsyncEngine, settings: Settings) -> None:
     """Add missing columns when upgrading an existing database in place."""
     dialect = settings.db_dialect
     async with engine.begin() as conn:
         existing = await _existing_columns(conn, dialect, "tasks")
-        if not existing:
-            return
-        for column, defs in NEW_TASK_COLUMNS.items():
-            if column in existing:
-                continue
-            ddl = defs[dialect]
-            sql = f"ALTER TABLE tasks ADD COLUMN {column} {ddl}"
-            logger.info("Applying schema upgrade: %s", sql)
-            await conn.execute(text(sql))
-            if dialect == "mysql" and column == "error_message":
-                await conn.execute(
-                    text("UPDATE tasks SET error_message = '' WHERE error_message IS NULL")
-                )
+        if existing:
+            for column, defs in NEW_TASK_COLUMNS.items():
+                if column in existing:
+                    continue
+                ddl = defs[dialect]
+                sql = f"ALTER TABLE tasks ADD COLUMN {column} {ddl}"
+                logger.info("Applying schema upgrade: %s", sql)
+                await conn.execute(text(sql))
+                if dialect == "mysql" and column == "error_message":
+                    await conn.execute(
+                        text("UPDATE tasks SET error_message = '' WHERE error_message IS NULL")
+                    )
+
+        agent_cols = await _existing_columns(conn, dialect, "agents")
+        if agent_cols:
+            for column, defs in NEW_AGENT_COLUMNS.items():
+                if column in agent_cols:
+                    continue
+                ddl = defs[dialect]
+                sql = f"ALTER TABLE agents ADD COLUMN {column} {ddl}"
+                logger.info("Applying schema upgrade: %s", sql)
+                await conn.execute(text(sql))
+                if dialect == "mysql" and column == "tool_allowlist":
+                    await conn.execute(
+                        text("UPDATE agents SET tool_allowlist = '[]' WHERE tool_allowlist IS NULL")
+                    )
 
 
 async def _existing_columns(conn, dialect: str, table: str) -> set[str]:  # type: ignore[no-untyped-def]

@@ -1,17 +1,30 @@
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import HTTPException
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.core.config import get_settings
+from backend.core.config import DATA_DIR, get_settings
+from backend.models.agent import Agent
+from backend.models.runtime import Approval, Artifact, TaskEvent
 from backend.models.task import Task
 from backend.repositories.task_repo import TaskRepository
-from backend.schemas.task import TaskCreate, TaskDetail, TaskListResponse, TaskRead, TaskStats
-
-AGENTS = {"Main Agent", "Developer Agent", "DevOps Agent", "Research Agent"}
+from backend.schemas.task import (
+    ApprovalRead,
+    ArtifactRead,
+    TaskCreate,
+    TaskDetail,
+    TaskEventRead,
+    TaskListResponse,
+    TaskLogRead,
+    TaskRead,
+    TaskStats,
+)
 
 TERMINAL = {"completed", "failed", "cancelled", "timed_out"}
 RETRYABLE = {"failed", "timed_out"}
@@ -19,6 +32,23 @@ RETRYABLE = {"failed", "timed_out"}
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _event_read(row: TaskEvent) -> TaskEventRead:
+    try:
+        payload = json.loads(row.payload_json or "{}")
+    except json.JSONDecodeError:
+        payload = {}
+    return TaskEventRead(
+        id=row.id,
+        seq=row.seq,
+        event_type=row.event_type,
+        title=row.title,
+        content=row.content,
+        payload_json=row.payload_json,
+        created_at=row.created_at,
+        payload=payload if isinstance(payload, dict) else {},
+    )
 
 
 class TaskService:
@@ -39,14 +69,41 @@ class TaskService:
         task = await self.repo.get(task_id, with_logs=True)
         if task is None:
             raise HTTPException(status_code=404, detail="任务不存在")
-        return TaskDetail.model_validate(task)
+        events = (
+            await self.session.execute(
+                select(TaskEvent).where(TaskEvent.task_id == task_id).order_by(TaskEvent.seq.asc())
+            )
+        ).scalars().all()
+        artifacts = (
+            await self.session.execute(
+                select(Artifact).where(Artifact.task_id == task_id).order_by(Artifact.created_at.asc())
+            )
+        ).scalars().all()
+        approvals = (
+            await self.session.execute(
+                select(Approval).where(Approval.task_id == task_id).order_by(Approval.created_at.desc())
+            )
+        ).scalars().all()
+        base = TaskRead.model_validate(task)
+        return TaskDetail(
+            **base.model_dump(),
+            logs=[TaskLogRead.model_validate(x) for x in task.logs],
+            events=[_event_read(x) for x in events],
+            artifacts=[ArtifactRead.model_validate(x) for x in artifacts],
+            approvals=[ApprovalRead.model_validate(x) for x in approvals],
+        )
 
     async def create_task(self, payload: TaskCreate) -> TaskRead:
         name = payload.name.strip()
         if not name:
             raise HTTPException(status_code=422, detail="任务名称不能为空")
-        if payload.agent not in AGENTS:
-            raise HTTPException(status_code=422, detail="无效的 Agent")
+        agent_row = (
+            await self.session.execute(
+                select(Agent).where(Agent.name == payload.agent, Agent.enabled.is_(True))
+            )
+        ).scalar_one_or_none()
+        if agent_row is None:
+            raise HTTPException(status_code=422, detail="无效或已禁用的 Agent")
 
         now = _utcnow()
         task = Task(
@@ -63,7 +120,7 @@ class TaskService:
             updated_at=now,
         )
         await self.repo.create(task)
-        await self.repo.add_log(task.id, "任务已创建，等待后台执行。")
+        await self.repo.add_log(task.id, "任务已创建，等待 Agent Runtime 执行。")
         await self.session.commit()
         await self.session.refresh(task)
         return TaskRead.model_validate(task)
@@ -119,3 +176,25 @@ class TaskService:
         refreshed = await self.repo.get(task_id)
         assert refreshed is not None
         return TaskRead.model_validate(refreshed)
+
+    async def list_events_after(self, task_id: str, after_seq: int = 0) -> list[TaskEventRead]:
+        task = await self.repo.get(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="任务不存在")
+        rows = (
+            await self.session.execute(
+                select(TaskEvent)
+                .where(TaskEvent.task_id == task_id, TaskEvent.seq > after_seq)
+                .order_by(TaskEvent.seq.asc())
+            )
+        ).scalars().all()
+        return [_event_read(x) for x in rows]
+
+    async def get_artifact_file(self, artifact_id: str) -> tuple[Path, Artifact]:
+        row = await self.session.get(Artifact, artifact_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail="产物不存在")
+        path = DATA_DIR / row.relative_path
+        if not path.exists():
+            raise HTTPException(status_code=404, detail="产物文件缺失")
+        return path, row

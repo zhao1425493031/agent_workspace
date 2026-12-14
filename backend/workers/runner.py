@@ -9,7 +9,9 @@ from datetime import datetime, timezone
 from backend.core.config import Settings, get_settings
 from backend.db.session import session_scope
 from backend.repositories.task_repo import TaskRepository
-from backend.services.executor import CancelledError, execute_demo_task
+from backend.runtime.errors import CancelledError
+from backend.services.executor import execute_task
+
 
 logger = logging.getLogger(__name__)
 
@@ -20,10 +22,14 @@ def _worker_id() -> str:
 
 class TaskWorker:
     def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
+        self._settings_override = settings
         self.worker_id = _worker_id()
         self._stop = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+
+    @property
+    def settings(self) -> Settings:
+        return self._settings_override or get_settings()
 
     async def start(self) -> None:
         if self._task is not None:
@@ -78,7 +84,7 @@ class TaskWorker:
         heartbeat = asyncio.create_task(self._heartbeat(task_id))
         try:
             result = await asyncio.wait_for(
-                execute_demo_task(task_id, agent, name, description),
+                execute_task(task_id, agent, name, description),
                 timeout=self.settings.task_timeout_sec,
             )
             async with session_scope() as session:
@@ -103,7 +109,7 @@ class TaskWorker:
                         lease_expires_at=None,
                         error_message="",
                     )
-                    await repo.add_log(task_id, "演示执行流程结束。", "success")
+                    await repo.add_log(task_id, "Agent 执行结束。", "success")
         except CancelledError:
             async with session_scope() as session:
                 repo = TaskRepository(session)

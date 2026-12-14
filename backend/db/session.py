@@ -13,6 +13,8 @@ from sqlalchemy.ext.asyncio import (
 from backend.core.config import Settings, get_settings
 from backend.db.base import Base
 from backend.db.schema_upgrade import ensure_schema
+from backend.models import agent as _agent_models  # noqa: F401
+from backend.models import runtime as _runtime_models  # noqa: F401
 from backend.models import task as _task_models  # noqa: F401
 
 _engine: AsyncEngine | None = None

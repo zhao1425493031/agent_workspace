@@ -7,18 +7,28 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from backend.api import health, tasks
+from backend.api import catalog, health, tasks
 from backend.core.config import FRONTEND_DIR, get_settings
-from backend.db.session import close_db, init_db
+from backend.db.seed import seed_defaults
+from backend.db.session import close_db, get_session_factory, init_db
 from backend.workers.runner import TaskWorker
 
+get_settings.cache_clear()
 settings = get_settings()
-worker = TaskWorker(settings)
+worker = TaskWorker()
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    await init_db(settings)
+    get_settings.cache_clear()
+    current = get_settings()
+    print(
+        f"[agent-workspace] mode={current.executor_mode} dialect={current.db_dialect} version={current.app_version}",
+        flush=True,
+    )
+    await init_db(current)
+    async with get_session_factory()() as session:
+        await seed_defaults(session)
     await worker.start()
     try:
         yield
@@ -29,7 +39,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title=settings.app_name,
-    version=settings.app_version,
+    version=settings.app_version,  # v2 agent runtime
     lifespan=lifespan,
 )
 
@@ -44,6 +54,7 @@ if settings.cors_origin_list != ["*"] or settings.app_env == "development":
 
 app.include_router(health.router)
 app.include_router(tasks.router)
+app.include_router(catalog.router)
 app.mount("/assets", StaticFiles(directory=FRONTEND_DIR / "assets"), name="assets")
 
 

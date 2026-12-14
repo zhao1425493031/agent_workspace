@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -18,6 +19,43 @@ class TaskLogRead(BaseModel):
     created_at: datetime
     level: str
     message: str
+
+
+class TaskEventRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    seq: int
+    event_type: str
+    title: str
+    content: str
+    payload_json: str
+    created_at: datetime
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class ArtifactRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    content_type: str
+    relative_path: str
+    size_bytes: int
+    created_at: datetime
+
+
+class ApprovalRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    task_id: str
+    tool_name: str
+    arguments_json: str
+    reason: str
+    status: str
+    created_at: datetime
+    decided_at: datetime | None = None
 
 
 class TaskRead(BaseModel):
@@ -40,6 +78,9 @@ class TaskRead(BaseModel):
 
 class TaskDetail(TaskRead):
     logs: list[TaskLogRead] = Field(default_factory=list)
+    events: list[TaskEventRead] = Field(default_factory=list)
+    artifacts: list[ArtifactRead] = Field(default_factory=list)
+    approvals: list[ApprovalRead] = Field(default_factory=list)
 
 
 class TaskStats(BaseModel):
@@ -47,6 +88,7 @@ class TaskStats(BaseModel):
     pending: int = 0
     queued: int = 0
     running: int = 0
+    waiting_approval: int = 0
     completed: int = 0
     failed: int = 0
     cancelled: int = 0

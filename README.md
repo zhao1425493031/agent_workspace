@@ -1,97 +1,45 @@
-# Agent Workspace v1.0
+# Agent Workspace v2.0
 
-单用户 Agent 工作台：原生前端 + FastAPI，支持 **SQLite / MySQL / PostgreSQL** 切换，带可靠后台 Worker（租约、取消、重试、超时）。
+个人 **Agent 工作台**（不是 Skill，也不是纯 CRUD 后台）：
 
-## 环境
+- **Agent Runtime**：多步 tool-calling 循环
+- **真工具**：`echo` / `web_search` / `fetch_url` / `list_dir` / `read_file` / `write_file`
+- **SSE 时间线**：思考、工具调用、结果、审批、产物实时推送
+- **驾驶舱 UI**：目标启动 → 执行现场 → 产物/审批
+- **MCP（基础）**：工具类型 `mcp` + `config.url` HTTP JSON-RPC `tools/call`
+- SQLite / MySQL / PostgreSQL 可切换（本机数据库，无 Docker）
 
-- Python 3.10+
-- Chrome / Edge
-
-## 本地启动（默认 SQLite）
+## 启动
 
 ```powershell
 cd C:\python\workspace\agent_workspace
-python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 copy .env.example .env
 python run.py
 ```
 
-浏览器打开：http://127.0.0.1:8000
+打开 http://127.0.0.1:8020（端口见 `.env` 的 `PORT`；若 8000 被旧进程占用请改端口或结束旧 Python）
 
-## 切换数据库
+## 使用
 
-通过 `.env` 切换，**重启进程**后生效（不支持运行时热切换）。
+1. **设置**里添加 OpenAI 兼容模型（Base URL + Key）
+2. `.env` 中 `EXECUTOR_MODE=auto`（有模型走真实 Agent Loop，否则演示）
+3. 在「运行现场」填写目标并启动
+4. 写文件等 write 工具会弹出审批（可用 `AUTO_APPROVE_WRITE_TOOLS=true` 自动批准）
 
-### PostgreSQL
+## 关键 API
 
-```env
-DB_DIALECT=postgresql
-DB_HOST=127.0.0.1
-DB_PORT=5432
-DB_USER=agent
-DB_PASSWORD=agent
-DB_NAME=agent_workspace
-```
+| 路径 | 说明 |
+|------|------|
+| `POST /api/tasks` | 启动任务 |
+| `GET /api/tasks/{id}/stream` | SSE 时间线 |
+| `POST /api/tasks/approvals/{id}/decide?approve=true` | 审批 |
+| `GET /api/tasks/artifacts/{id}/download` | 下载产物 |
+| `/api/agents` `/api/tools` `/api/models` | 配置 |
 
-或：
+## 目录
 
-```env
-DATABASE_URL=postgresql+asyncpg://agent:agent@127.0.0.1:5432/agent_workspace
-```
-
-### MySQL 8+
-
-```env
-DB_DIALECT=mysql
-DB_HOST=127.0.0.1
-DB_PORT=3306
-DB_USER=agent
-DB_PASSWORD=agent
-DB_NAME=agent_workspace
-```
-
-或：
-
-```env
-DATABASE_URL=mysql+asyncmy://agent:agent@127.0.0.1:3306/agent_workspace?charset=utf8mb4
-```
-
-### Docker Compose
-
-```powershell
-docker compose --profile postgres up --build
-# 或
-docker compose --profile mysql up --build
-```
-
-## API
-
-| 方法 | 路径 | 说明 |
-|------|------|------|
-| GET | `/api/health` | 存活检查 |
-| GET | `/api/ready` | 就绪检查（含 DB） |
-| GET | `/api/tasks` | 任务列表 + 统计 |
-| POST | `/api/tasks` | 创建任务 |
-| GET | `/api/tasks/{id}` | 详情 + 日志 |
-| POST | `/api/tasks/{id}/cancel` | 取消 |
-| POST | `/api/tasks/{id}/retry` | 重试失败/超时任务 |
-
-## v1.0 能力
-
-- 配置外置（`.env`），方言可切换
-- SQLAlchemy 2.0 async 统一模型；启动时建表 + 旧库增量补列
-- DB 租约 Worker：进程崩溃后可回收过期 `running` 任务
-- 任务取消 / 重试 / 超时与自动重入队
-- 前端任务详情支持取消与重试
-
-## 当前限制
-
-- 执行器仍为安全演示模式（`EXECUTOR_MODE=demo`），未接真实 LLM
-- 无登录（单用户自用）；Agent / 工具 / 设置页仍为占位
-- 未接 Redis 外部队列（当前用 DB 轮询 + 租约，足够单机）
-
-## 下一步
-
-接入模型配置与真实 Agent；MCP 工具管理；可选单管理员登录。
+- `backend/runtime/` Agent Loop、事件、审批、产物、工具
+- `data/workspace/` 文件沙箱
+- `data/artifacts/` 可下载产物
