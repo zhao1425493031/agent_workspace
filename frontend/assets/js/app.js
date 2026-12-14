@@ -77,6 +77,11 @@ let selectedSeq = null;
 let laneColorMap = {};
 let activeArtifactId = null;
 let taskOpenVersion = 0;
+let restoredConversation = false;
+let currentArtifacts = [];
+let artifactRenderKey = "";
+let previewVersion = 0;
+let taskRailKey = "";
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) => ({
@@ -205,6 +210,9 @@ function cronLabel(cron) {
 }
 
 function switchView(view) {
+  document.body.dataset.view = view;
+  document.body.classList.remove("sidebar-open");
+  updateSidebarAccessibility();
   document.querySelectorAll(".rail-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.view === view);
   });
@@ -287,10 +295,20 @@ function renderResources(targetId, resources) {
 }
 
 function showWelcome() {
+  saveConversationDraft();
+  ++taskOpenVersion;
   activeTaskId = null;
+  localStorage.removeItem("aw_active_conversation");
+  WorkspaceChat.clear();
   closeStream();
   $("welcome-panel").classList.remove("hidden");
   $("session-panel").classList.add("hidden");
+  $("active-title").textContent = "新的对话";
+  $("active-meta").textContent = "WORKSPACE / 与想法一起前进";
+  $("view-run").classList.remove("files-open");
+  updateActionButtons("idle");
+  WorkspaceChat.state("");
+  $("chat-input").value = sessionStorage.getItem("aw_draft_new") || "";
   setResultEmpty(true);
   setDeliveryEmpty(true);
   $("final-result").textContent = "";
@@ -328,7 +346,8 @@ function renderTemplates() {
       const t = TEMPLATES[Number(btn.dataset.template)];
       $("goal-name").value = t.name;
       $("goal-desc").value = t.detail;
-      $("goal-name").focus();
+      $("chat-input").value = t.name + "\n" + t.detail;
+      $("chat-input").focus();
     });
   });
 }
@@ -613,6 +632,7 @@ function setResultText(text) {
 }
 
 async function previewArtifact(id, name) {
+  const version = ++previewVersion;
   activeArtifactId = id;
   setDeliveryEmpty(false);
   $("preview-name").textContent = name || "预览";
@@ -634,8 +654,27 @@ async function previewArtifact(id, name) {
     const resp = await fetch(url, {
       headers: token ? { Authorization: `Bearer ${token}` } : {}
     });
-    const text = await resp.text();
+    if (!resp.ok) throw new Error("文件读取失败（" + resp.status + "）");
+    let text = await resp.text();
+    if (version !== previewVersion) return;
     if (isHtmlArtifact(name)) {
+      const doc = new DOMParser().parseFromString(text, "text/html");
+      for (const link of doc.querySelectorAll('link[rel="stylesheet"][href]')) {
+        const href = link.getAttribute("href");
+        if (/^(https?:|data:|\/\/)/i.test(href)) continue;
+        const resource = new URL(href, "https://workspace.invalid/" + name).pathname.slice(1);
+        const asset = currentArtifacts.find(a => a.name === resource || a.name === href.replace(/^\.\//, ""));
+        if (!asset) continue;
+        const stylesheet = await fetch(`/api/tasks/artifacts/${encodeURIComponent(asset.id)}/download`, {
+          headers: token ? {Authorization:`Bearer ${token}`} : {}
+        });
+        if (!stylesheet.ok) continue;
+        const style = doc.createElement("style");
+        style.textContent = await stylesheet.text();
+        link.replaceWith(style);
+      }
+      text = "<!doctype html>\n" + doc.documentElement.outerHTML;
+      if (version !== previewVersion) return;
       frameWrap.classList.remove("hidden");
       pre.classList.add("hidden");
       openBtn.hidden = false;
@@ -649,6 +688,7 @@ async function previewArtifact(id, name) {
       pre.textContent = text.slice(0, 20000) || "(空文件)";
     }
   } catch (err) {
+    if (version !== previewVersion) return;
     frameWrap.classList.add("hidden");
     pre.classList.remove("hidden");
     openBtn.hidden = true;
@@ -657,6 +697,10 @@ async function previewArtifact(id, name) {
 }
 
 function renderArtifacts(artifacts) {
+  currentArtifacts = artifacts || [];
+  const key = JSON.stringify(currentArtifacts.map(a => [a.id,a.name,a.size_bytes]));
+  if (key === artifactRenderKey) return;
+  artifactRenderKey = key;
   const list = $("artifact-list");
   if (!artifacts?.length) {
     list.innerHTML = "";
@@ -674,16 +718,17 @@ function renderArtifacts(artifacts) {
   const unique = [...byName.values()];
   const tokenQ = encodeURIComponent(getApiToken());
   list.innerHTML = unique.map((a) => `
-    <button class="artifact-chip ${a.id === activeArtifactId ? "active" : ""}" type="button"
-      data-artifact="${escapeHtml(a.id)}" data-name="${escapeHtml(a.name)}">
-      <span>${escapeHtml(a.name)} · ${formatBytes(a.size_bytes)}</span>
-      <a class="dl" href="/api/tasks/artifacts/${encodeURIComponent(a.id)}/download?access_token=${tokenQ}" target="_blank" onclick="event.stopPropagation()">下载</a>
-    </button>`).join("");
-  list.querySelectorAll("[data-artifact]").forEach((btn) => {
-    btn.addEventListener("click", () => previewArtifact(btn.dataset.artifact, btn.dataset.name));
+    <div class="artifact-chip ${a.id === activeArtifactId ? "active" : ""}" data-artifact="${escapeHtml(a.id)}">
+      <button class="artifact-open" type="button" data-open-artifact="${escapeHtml(a.id)}" data-name="${escapeHtml(a.name)}"><span>${escapeHtml(a.name)} · ${formatBytes(a.size_bytes)}</span></button>
+      <a class="dl" href="/api/tasks/artifacts/${encodeURIComponent(a.id)}/download?access_token=${tokenQ}" target="_blank" rel="noopener">下载</a>
+    </div>`).join("");
+  list.querySelectorAll("[data-open-artifact]").forEach((btn) => {
+    btn.addEventListener("click", () => previewArtifact(btn.dataset.openArtifact, btn.dataset.name));
   });
   const prefer = preferArtifact(unique);
-  if (prefer) previewArtifact(prefer.id, prefer.name);
+  const selected = unique.find(a => a.id === activeArtifactId);
+  if (selected) previewArtifact(selected.id, selected.name);
+  else if (prefer) previewArtifact(prefer.id, prefer.name);
 }
 
 function switchDeliveryTab(tab) {
@@ -741,6 +786,7 @@ function renderApproval(approvals) {
 }
 
 function updateActionButtons(status) {
+  $("composer-stop").hidden = !["pending", "queued", "running", "waiting_approval"].includes(status);
   $("stop-btn").hidden = !["pending", "queued", "running", "waiting_approval"].includes(status);
   $("retry-btn").hidden = !["failed", "timed_out", "completed", "cancelled"].includes(status);
   $("retry-btn").textContent = ["failed", "timed_out"].includes(status) ? "重试" : "再执行";
@@ -754,30 +800,34 @@ function closeStream() {
 }
 
 function renderTaskRail() {
+  const query = $("history-search").value.trim().toLowerCase();
+  const key = JSON.stringify([activeTaskId,query,tasks.map(t => [t.id,t.name,t.status])]);
+  if (taskRailKey === key) return;
+  taskRailKey = key;
   if (!tasks.length) {
     $("task-rail").innerHTML = '<div class="empty">还没有工作记录<br>从中间发起第一项即可</div>';
     return;
   }
-  $("task-rail").innerHTML = tasks.map((task) => `
-    <div class="task-chip ${task.id === activeTaskId ? "active" : ""}" data-open="${escapeHtml(task.id)}">
-      <div class="row-top">
-        <b>${escapeHtml(task.name)}</b>
-        <span class="id">${escapeHtml(shortId(task.id))}</span>
-      </div>
-      <small>${escapeHtml(agentLabel(task.agent))} · ${formatTime(task.updated_at)}</small>
-      <div class="row-bottom">
-        <span class="pill ${task.status}">${statusText[task.status] || task.status}</span>
-        <div class="chip-actions">
-          <button class="ghost tiny" type="button" data-rerun="${escapeHtml(task.id)}" title="再执行一次">再执行</button>
-          <button class="ghost tiny" type="button" data-schedule="${escapeHtml(task.id)}" title="设为定时">定时</button>
-        </div>
-      </div>
+  $("task-rail").innerHTML = tasks.filter(t => !query || t.name.toLowerCase().includes(query)).map((task) => `
+    <div class="task-chip ${task.id === activeTaskId ? "active" : ""}" data-open="${escapeHtml(task.id)}" tabindex="0" role="button" aria-label="打开会话：${escapeHtml(task.name)}" ${task.id === activeTaskId ? 'aria-current="true"' : ''}>
+      <span class="thread-status-dot ${escapeHtml(task.status)}" title="${escapeHtml(statusText[task.status] || task.status)}"></span>
+      <span class="task-title" title="${escapeHtml(task.name)}">${escapeHtml(task.name)}</span>
+      <details class="thread-menu"><summary aria-label="会话操作">⋯</summary><div>
+        <button type="button" data-rerun="${escapeHtml(task.id)}">↻ 再执行一次</button>
+        <button type="button" data-schedule="${escapeHtml(task.id)}">◷ 设为定时</button>
+      </div></details>
     </div>
-  `).join("");
+  `).join("") || '<div class="empty">没有匹配的会话</div>';
   $("task-rail").querySelectorAll("[data-open]").forEach((chip) => {
     chip.addEventListener("click", (e) => {
-      if (e.target.closest("[data-rerun], [data-schedule]")) return;
+      if (e.target.closest(".thread-menu")) return;
+      switchView("run");
+      document.body.classList.remove("sidebar-open");
+      updateSidebarAccessibility();
       openTask(chip.dataset.open);
+    });
+    chip.addEventListener("keydown", e => {
+      if (e.target === chip && ["Enter", " "].includes(e.key)) { e.preventDefault(); chip.click(); }
     });
   });
   $("task-rail").querySelectorAll("[data-rerun]").forEach((btn) => {
@@ -822,8 +872,13 @@ function renderStats(stats) {
 }
 
 async function openTask(taskId) {
+  if (activeTaskId !== taskId) {
+    saveConversationDraft();
+    $("chat-input").value = sessionStorage.getItem("aw_draft_" + taskId) || "";
+  }
   const openVersion = ++taskOpenVersion;
   activeTaskId = taskId;
+  localStorage.setItem("aw_active_conversation", taskId);
   renderedSeq = new Set();
   timelineEvents = [];
   laneColorMap = {};
@@ -832,6 +887,9 @@ async function openTask(taskId) {
   $("progress-feed").innerHTML = '<div class="empty">加载进度…</div>';
   $("timeline").innerHTML = "";
   activeArtifactId = null;
+  artifactRenderKey = "";
+  currentArtifacts = [];
+  ++previewVersion;
   setDeliveryEmpty(true);
   $("preview-download").hidden = true;
   $("preview-open").hidden = true;
@@ -844,11 +902,7 @@ async function openTask(taskId) {
   const detail = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
   if (activeTaskId !== taskId || openVersion !== taskOpenVersion) return;
   WorkspaceChat.reset(detail);
-  if (!["completed", "failed", "cancelled", "timed_out"].includes(detail.status)) {
-    const responseEvents = (detail.events || []).filter(e => e.event_type.startsWith("response_") && !e.payload?.child);
-    const start = responseEvents.map(e => e.event_type).lastIndexOf("response_start");
-    if (start >= 0) responseEvents.slice(start).forEach(e => WorkspaceChat.event(e));
-  }
+  $("chat-mode").value = detail.execution_mode || "auto";
   WorkspaceChat.state(statusText[detail.status] || detail.status);
   $("active-title").textContent = detail.name;
   $("active-meta").textContent = `${agentLabel(detail.agent)} · ${statusText[detail.status] || detail.status}`;
@@ -879,6 +933,7 @@ async function openTask(taskId) {
     const event = JSON.parse(msg.data);
     if (renderedSeq.has(event.seq)) return;
     WorkspaceChat.event(event);
+    if (event.event_type === "artifact" && event.payload?.updated) artifactRenderKey = "";
     if (event.event_type.startsWith("response_")) {
       renderedSeq.add(event.seq);
       return;
@@ -939,6 +994,11 @@ async function openTask(taskId) {
 async function loadTasks() {
   const data = await api("/api/tasks");
   tasks = data.items;
+  if (!restoredConversation) {
+    restoredConversation = true;
+    const saved = localStorage.getItem("aw_active_conversation");
+    if (saved && tasks.some(t => t.id === saved)) await openTask(saved);
+  }
   renderTaskRail();
   renderStats(data.stats);
   $("connection-state").textContent = "服务在线";
@@ -1782,21 +1842,134 @@ $("user-create-form")?.addEventListener("submit", async (event) => {
   }
 });
 
+function saveConversationDraft() {
+  sessionStorage.setItem("aw_draft_" + (activeTaskId || "new"), $("chat-input").value);
+}
+
+// The composer and header belong to the workspace, never to an individual run.
+const workspace = document.querySelector(".workspace-col");
+const workspaceHeader = $("session-panel").querySelector(":scope > .col-head");
+workspaceHeader.classList.add("workspace-header");
+const headerTitle = workspaceHeader.firstElementChild;
+const titleWrap = document.createElement("div");
+titleWrap.className = "header-title";
+const sidebarToggle = document.createElement("button");
+sidebarToggle.id = "sidebar-toggle";
+sidebarToggle.type = "button";
+sidebarToggle.setAttribute("aria-label", "展开或收起会话侧栏");
+sidebarToggle.textContent = "☰";
+headerTitle.before(titleWrap);
+titleWrap.append(sidebarToggle, headerTitle);
+workspace.prepend(workspaceHeader);
+$("active-meta").textContent = "WORKSPACE / 与想法一起前进";
+const composerZone = document.createElement("div");
+composerZone.className = "composer-zone";
+const composerInner = document.createElement("div");
+composerInner.className = "composer-zone-inner";
+composerInner.append($("session-panel").querySelector(".action-dock"), $("chat-state"), $("chat-composer"));
+composerZone.append(composerInner);
+workspace.append(composerZone);
+$("sidebar-history").append($("task-rail"));
+$("tab-artifacts").after($("session-panel").querySelector(".collab-box"));
+const jumpLatest = document.createElement("button");
+jumpLatest.id = "jump-latest";
+jumpLatest.className = "jump-latest hidden";
+jumpLatest.type = "button";
+jumpLatest.setAttribute("aria-label", "回到最新消息");
+jumpLatest.textContent = "↓";
+jumpLatest.addEventListener("click", () => WorkspaceChat.latest());
+$("session-panel").append(jumpLatest);
+$("chat-messages").addEventListener("scroll", () => {
+  const box = $("chat-messages");
+  jumpLatest.classList.toggle("hidden", box.scrollHeight-box.scrollTop-box.clientHeight < 100);
+});
+const sidebarMedia = matchMedia("(max-width:760px)");
+const sidebarBackdrop = document.createElement("button");
+sidebarBackdrop.type = "button";
+sidebarBackdrop.className = "sidebar-backdrop";
+sidebarBackdrop.setAttribute("aria-label", "关闭会话侧栏");
+document.body.append(sidebarBackdrop);
+function updateSidebarAccessibility() {
+  const closed = sidebarMedia.matches && !document.body.classList.contains("sidebar-open");
+  document.querySelector(".rail").toggleAttribute("inert", closed);
+  sidebarToggle.setAttribute("aria-expanded", String(!closed && !document.body.classList.contains("sidebar-collapsed")));
+}
+sidebarMedia.addEventListener("change", updateSidebarAccessibility);
+sidebarBackdrop.addEventListener("click", () => {
+  document.body.classList.remove("sidebar-open"); updateSidebarAccessibility(); sidebarToggle.focus();
+});
+sidebarToggle.addEventListener("click", () => {
+  document.body.classList.toggle(matchMedia("(max-width:760px)").matches ? "sidebar-open" : "sidebar-collapsed");
+  updateSidebarAccessibility();
+});
+document.querySelectorAll(".manage-stage .manage-wrap > .col-head").forEach(head => {
+  const trigger = document.createElement("button");
+  trigger.className = "management-toggle";
+  trigger.type = "button";
+  trigger.setAttribute("aria-label", "展开会话导航");
+  trigger.textContent = "☰";
+  trigger.addEventListener("click", () => sidebarToggle.click());
+  head.prepend(trigger);
+});
+$("sidebar-new").addEventListener("click", () => {
+  switchView("run"); showWelcome(); document.body.classList.remove("sidebar-open"); $("chat-input").focus();
+  updateSidebarAccessibility();
+});
+$("sidebar-refresh").addEventListener("click", () => loadTasks().catch(error => WorkspaceChat.state(error.message)));
+$("history-search").addEventListener("input", renderTaskRail);
+$("chat-input").addEventListener("input", () => {
+  saveConversationDraft();
+  $("chat-input").style.height = "auto";
+  $("chat-input").style.height = Math.min(150, $("chat-input").scrollHeight) + "px";
+});
+$("composer-stop").addEventListener("click", () => $("stop-btn").click());
+document.addEventListener("workspace-preview", async event => {
+  $("view-run").classList.add("files-open");
+  $("toggle-files").setAttribute("aria-expanded", "true");
+  switchDeliveryTab("artifacts");
+  await previewArtifact(event.detail.id, event.detail.name);
+});
+document.addEventListener("workspace-approve", async event => {
+  try { await api(`/api/tasks/approvals/${encodeURIComponent(event.detail.id)}/decide?approve=${event.detail.approve}`, {method:"POST"}); }
+  catch (error) { WorkspaceChat.state(error.message); }
+});
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") {
+    document.body.classList.remove("sidebar-open");
+    updateSidebarAccessibility();
+    $("view-run").classList.remove("files-open");
+  }
+});
+$("chat-input").value = sessionStorage.getItem("aw_draft_new") || "";
+updateSidebarAccessibility();
 renderTemplates();
 
 $("chat-composer").addEventListener("submit", async event => {
   event.preventDefault();
   const content = $("chat-input").value.trim(), taskId = activeTaskId;
-  if (!content || !taskId) return;
+  if (!content) return;
   $("chat-send").disabled = true;
   try {
-    await api(`/api/tasks/${encodeURIComponent(taskId)}/messages`, {
-      method: "POST", body: JSON.stringify({content})
-    });
+    let openedId = taskId;
+    if (!taskId) {
+      if (runtimeSettings && runtimeSettings.executor_mode !== "demo" && !runtimeSettings.has_model) {
+        switchView("settings"); throw new Error("请先配置可用模型，再开始对话。");
+      }
+      const title = content.split("\n")[0].slice(0, 70);
+      const task = await api("/api/tasks", {method:"POST", body:JSON.stringify({name:title,
+        description: content === title ? "" : content, execution_mode:$("chat-mode").value,
+        agent:$("goal-agent").value})});
+      openedId = task.id;
+    } else {
+      await api(`/api/tasks/${encodeURIComponent(taskId)}/messages`, {
+        method: "POST", body: JSON.stringify({content,execution_mode:$("chat-mode").value})
+      });
+    }
     $("chat-input").value = "";
+    sessionStorage.removeItem("aw_draft_" + (taskId || "new"));
     $("hitl-box").hidden = true;
     await loadTasks();
-    if (activeTaskId === taskId) await openTask(taskId);
+    if (activeTaskId === taskId) await openTask(openedId);
   } catch (error) { WorkspaceChat.state(error.message); }
   finally { $("chat-send").disabled = false; $("chat-input").focus(); }
 });

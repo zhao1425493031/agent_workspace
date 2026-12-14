@@ -17,6 +17,7 @@ class TaskCreate(BaseModel):
 
 class TaskMessageCreate(BaseModel):
     content: str = Field(min_length=1, max_length=8000)
+    execution_mode: Literal["auto", "chat", "task"] | None = None
 
 
 class TaskLogRead(BaseModel):

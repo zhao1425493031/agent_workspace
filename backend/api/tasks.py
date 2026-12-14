@@ -72,7 +72,7 @@ async def create_task(
 
 @router.post("/{task_id}/messages")
 async def inject_message(task_id: str, payload: TaskMessageCreate):
-    msg_id = await post_user_message(task_id, payload.content)
+    msg_id = await post_user_message(task_id, payload.content, execution_mode=payload.execution_mode)
     return {"id": msg_id, "ok": True}
 
 

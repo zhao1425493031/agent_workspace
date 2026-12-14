@@ -1,0 +1,115 @@
+/* A single chronological thread: messages, activities and deliverables. */
+(() => {
+  const markdown = window.WorkspaceChat.markdown;
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const terminal = s => ["completed", "failed", "cancelled", "timed_out"].includes(s);
+  const names = {web_search:"检索资料", fetch_url:"阅读来源", write_file:"生成文件", read_file:"读取文件", list_dir:"查看工作目录", run_shell:"执行验证", spawn_agents:"并行协作", handoff_to_agent:"交接助手", ask_user:"等待你的回复", memory_search:"查找参考", memory_write:"保存记忆"};
+  const normalized = t => { const s=String(t || ""); return /^\d{4}-\d\d-\d\dT/.test(s) && !/(Z|[+-]\d\d:\d\d)$/i.test(s) ? s+"Z" : s; };
+  const stamp = t => { const n = Date.parse(normalized(t)); return Number.isFinite(n) ? n : 0; };
+  const time = t => t ? new Date(normalized(t)).toLocaleTimeString("zh-CN", {hour:"2-digit", minute:"2-digit",timeZone:"Asia/Tokyo"}) : "";
+  let data = {}, messages = [], events = new Map(), partial = "", partialAt = "", cache = "", lastState = "", draftFrame = null;
+
+  function project(msgs, evs, files, status) {
+    const nodes = msgs.map((m, i) => ({...m, type:"message", key:"m-" + m.id, order:i, at:stamp(m.created_at)}));
+    const pending = new Map();
+    for (const e of evs) {
+      const p = e.payload || {}, tool = p.tool || e.title;
+      const correlation = p.tool_call_id || tool + "|" + (p.agent || "");
+      if (e.event_type === "tool_call") {
+        const item = {type:"activity", key:"e-"+e.seq, at:stamp(e.created_at), order:e.seq,
+          tool, title:names[tool] || tool, agent:p.agent || "Workspace", state:terminal(status) ? "interrupted" : "running", content:e.content || "", started:e.created_at};
+        nodes.push(item);
+        if (!pending.has(correlation)) pending.set(correlation, []);
+        pending.get(correlation).push(item);
+      } else if (e.event_type === "tool_result") {
+        const queue = pending.get(correlation), item = queue?.shift();
+        if (item) { item.state = p.ok === false ? "failed" : "done"; item.result = e.content; item.duration = Math.max(0, (stamp(e.created_at)-item.at)/1000); }
+      } else if (e.event_type === "handoff") {
+        nodes.push({type:"activity", key:"e-"+e.seq, at:stamp(e.created_at), order:e.seq, title:e.title || "交接助手", agent:p.agent, state:"done", content:e.content});
+      } else if (e.event_type === "approval" && (p.status === "pending" || p.hitl)) {
+        nodes.push({type:"question", key:"q-"+e.seq, at:stamp(e.created_at), order:e.seq, content:e.content, approvalId:p.approval_id});
+      } else if (e.event_type === "response_end" && p.has_tools && !p.child && e.content) {
+        nodes.push({type:"narration", key:"n-"+e.seq, at:stamp(e.created_at), order:e.seq, content:e.content});
+      }
+    }
+    for (const a of files || []) {
+      const last = [...evs].reverse().find(e => e.event_type === "artifact" && e.payload?.artifact_id === a.id);
+      nodes.push({type:"file", key:"f-"+a.id, at:stamp(last?.created_at || a.created_at), order:999, file:a});
+    }
+    nodes.sort((a,b) => a.at-b.at || a.order-b.order);
+    // Old tasks have no message timestamps: keep the initial user at the beginning.
+    return nodes;
+  }
+
+  function activity(items) {
+    const running = items.some(i => i.state === "running"), failed = items.some(i => i.state === "failed");
+    const title = running ? "正在推进这一步" : failed ? "执行记录 · 有操作未完成" : `已完成 ${items.length} 项操作`;
+    return `<section class="thread-node activity-node"><span class="thread-dot activity-dot ${running ? "working" : ""}">${running ? "◌" : "✓"}</span><details class="activity-stack" data-activity="${esc(items[0].key)}" ${running ? "open" : ""}><summary><span class="activity-title">${title}</span><span class="activity-preview">${esc(items.map(i=>i.title).slice(0,3).join(" · "))}</span><span class="disclosure">⌄</span></summary><div class="activity-items">${items.map(i => `<details class="activity-item ${i.state}"><summary><span class="activity-icon">${i.state === "running" ? "◌" : i.state === "failed" ? "!" : i.state === "interrupted" ? "−" : "✓"}</span><span>${esc(i.title)}</span><span class="activity-duration">${i.duration != null ? i.duration.toFixed(1)+"s" : i.state === "running" ? "进行中" : "已停止"}</span></summary><pre>${esc(i.result || i.content || "暂无详细信息")}</pre></details>`).join("")}</div></details></section>`;
+  }
+
+  function render() {
+    const box = document.getElementById("chat-messages"); if (!box) return;
+    const key = JSON.stringify([messages, [...events.values()], data.artifacts, data.status, data.error_message, partial]);
+    if (cache === key) return; cache = key;
+    const bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 100;
+    const previous = new Set([...box.querySelectorAll(".thread-node[data-node-key]")].map(e => e.dataset.nodeKey));
+    const opened = new Set([...box.querySelectorAll("details[open][data-activity]")].map(e => e.dataset.activity));
+    const nodes = project(messages, [...events.values()], data.artifacts, data.status);
+    let html = '<div class="thread-date"><span></span>这段对话<span></span></div>', group = [];
+    const flush = () => { if (group.length) html += activity(group); group = []; };
+    for (const n of nodes) {
+      if (n.type === "activity") { group.push(n); continue; } flush();
+      if (n.type === "message" || n.type === "narration") {
+        const user = n.role === "user";
+        html += `<article data-node-key="${esc(n.key)}" class="thread-node message-node ${user ? "from-user" : "from-assistant"}"><span class="thread-dot ${user ? "user-dot" : "assistant-dot"}">${user ? "你" : "✳"}</span><div class="message-head"><strong>${user ? "你" : "Workspace"}</strong><time>${time(n.created_at || (n.at ? new Date(n.at).toISOString() : ""))}</time></div><div class="message-surface markdown">${markdown(n.content)}</div>${n.type === "message" && !user ? `<div class="message-actions"><button class="timeline-copy" type="button" data-copy-id="${esc(n.id)}">⧉ 复制</button><button class="timeline-quote" type="button" data-copy-id="${esc(n.id)}">↳ 继续讨论</button></div>` : ""}</article>`;
+      } else if (n.type === "file") {
+        const a = n.file, ext = a.name.split(".").pop().toUpperCase();
+        html += `<section class="thread-node file-node"><span class="thread-dot file-dot">◇</span><button type="button" class="thread-artifact" data-preview-id="${esc(a.id)}" data-preview-name="${esc(a.name)}"><span class="file-type">${esc(ext)}</span><span class="file-description"><strong>${esc(a.name)}</strong><small>${Math.max(1, Math.round((a.size_bytes || 0)/1024))} KB · 点击预览与下载</small></span><span class="file-open">↗</span></button></section>`;
+      } else if (n.type === "question") {
+        const approval = (data.approvals || []).find(a => a.id === n.approvalId && a.status === "pending");
+        html += `<section class="thread-node question-node"><span class="thread-dot question-dot">?</span><div class="thread-question"><strong>${approval ? "需要你的批准" : n.approvalId ? "确认记录" : "助手的提问"}</strong><p>${esc(n.content)}</p>${approval ? `<div class="question-actions"><button type="button" data-thread-approval="${esc(approval.id)}" data-approve="false">拒绝</button><button type="button" class="primary" data-thread-approval="${esc(approval.id)}" data-approve="true">批准并继续</button></div>` : n.approvalId ? '<small>该确认已处理或已过期</small>' : '<small>在下方输入框回复即可继续</small>'}</div></section>`;
+      }
+    }
+    flush();
+    if (partial) html += `<article data-node-key="stream-live" class="thread-node message-node from-assistant live-response"><span class="thread-dot assistant-dot working">✳</span><div class="message-head"><strong>Workspace</strong><span>正在回答</span></div><div class="message-surface markdown">${markdown(partial)}</div></article>`;
+    if (!terminal(data.status) && !partial) html += `<div class="thread-node thread-working"><span class="thread-dot assistant-dot working">✳</span><div class="thinking-dots"><i></i><i></i><i></i></div><span>${data.status === "waiting_approval" ? "等待你确认后继续" : "正在处理你的消息"}</span></div>`;
+    if (data.error_message) html += `<div class="thread-node"><span class="thread-dot error-dot">!</span><div class="thread-error"><strong>这一步暂时没有完成</strong><p>${esc(data.error_message)}</p><small>对话已保留。你可以补充要求，或点击上方重试。</small></div></div>`;
+    if (terminal(data.status)) html += `<div class="thread-end"><span>${data.status === "completed" ? "✓ 本轮已完成，可以继续追问" : "本轮已结束，可以继续对话"}</span></div>`;
+    box.innerHTML = `<div class="conversation-track">${html}</div>`;
+    let nodeIndex = 0;
+    for (const node of box.querySelectorAll(".thread-node")) {
+      node.dataset.nodeKey ||= node.querySelector("[data-activity]")?.dataset.activity || node.querySelector("[data-preview-id]")?.dataset.previewId || "static-" + nodeIndex;
+      if (previous.has(node.dataset.nodeKey)) node.classList.add("seen");
+      nodeIndex++;
+    }
+    for (const element of box.querySelectorAll("details[data-activity]")) if (opened.has(element.dataset.activity)) element.open = true;
+    if (bottom) box.scrollTop = box.scrollHeight;
+    document.getElementById("jump-latest")?.classList.toggle("hidden", bottom);
+  }
+  function schedule() { if (draftFrame) return; draftFrame = requestAnimationFrame(() => { draftFrame = null; render(); }); }
+  function restorePartial() {
+    partial = "";
+    const evs = [...events.values()].filter(e => !e.payload?.child);
+    for (const e of evs) {
+      if (e.event_type === "response_start") { partial = ""; partialAt = e.created_at; }
+      if (e.event_type === "response_delta") partial += e.content || "";
+      if (e.event_type === "response_end") partial = e.payload?.has_tools ? "" : e.content || partial;
+    }
+    if (data.status === "completed" || messages.some(m => m.role === "assistant" && m.content === partial)) partial = "";
+  }
+  window.WorkspaceChat = {
+    markdown, project,
+    reset(next) { data = {...next}; events = new Map((next.events || []).map(e => [e.seq, e])); messages = next.messages?.length ? next.messages : [{id:"legacy-user",role:"user",content:next.name + (next.description ? "\n\n"+next.description : ""),created_at:next.created_at}, ...(next.result ? [{id:"legacy-answer",role:"assistant",content:next.result,created_at:next.finished_at || next.updated_at}] : [])]; restorePartial(); cache=""; render(); },
+    update(next) { data = {...data, ...next}; if (next.messages?.length) messages = next.messages; else if (next.result && !messages.some(m => m.role === "assistant" && m.content === next.result)) messages.push({id:"result-"+Date.now(),role:"assistant",content:next.result,created_at:next.finished_at || new Date().toISOString()}); if (messages.some(m=>m.role === "assistant" && m.content === partial) || next.status === "completed") partial=""; render(); },
+    event(e) { if (events.has(e.seq)) return; events.set(e.seq,e); if (!e.payload?.child) { if(e.event_type === "response_start") { partial=""; partialAt=e.created_at; } if(e.event_type === "response_delta") partial += e.content || ""; if(e.event_type === "response_end") partial=e.payload?.has_tools ? "" : e.content || partial; } schedule(); },
+    state(text) { if (lastState === text) return; lastState=text; const el=document.getElementById("chat-state"); if(el) el.textContent=text; },
+    clear() { data={}; messages=[];events.clear();partial="";cache="";document.getElementById("chat-messages").innerHTML=""; },
+    latest() { const box=document.getElementById("chat-messages"); box.scrollTo({top:box.scrollHeight, behavior:"smooth"}); }
+  };
+  document.addEventListener("click", async e => {
+    const copy=e.target.closest(".timeline-copy"), quote=e.target.closest(".timeline-quote"), file=e.target.closest("[data-preview-id]"), approval=e.target.closest("[data-thread-approval]");
+    if(copy || quote) { const m=messages.find(m=>m.id === (copy || quote).dataset.copyId); if(!m) return; if(quote) { const input=document.getElementById("chat-input"); input.value+=(input.value ? "\n" : "")+"关于这段回答：「"+m.content.slice(0,160)+"」\n我的问题是：";input.dispatchEvent(new Event("input",{bubbles:true}));input.focus(); } else { try { await navigator.clipboard.writeText(m.content); copy.textContent="✓ 已复制"; } catch {copy.textContent="复制失败";} } }
+    if(file) document.dispatchEvent(new CustomEvent("workspace-preview", {detail:{id:file.dataset.previewId,name:file.dataset.previewName}}));
+    if(approval) document.dispatchEvent(new CustomEvent("workspace-approve", {detail:{id:approval.dataset.threadApproval,approve:approval.dataset.approve}}));
+  });
+})();

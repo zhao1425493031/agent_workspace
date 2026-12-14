@@ -6,6 +6,7 @@
   <title>Agent Workspace</title>
   <link rel="stylesheet" href="/assets/css/app.css">
   <link rel="stylesheet" href="/assets/css/workspace.css">
+  <link rel="stylesheet" href="/assets/css/timeline.css">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -39,6 +40,11 @@
           <small>智能工作台</small>
         </div>
       </div>
+      <button id="sidebar-new" class="new-conversation" type="button"><span>＋</span> 新的对话 <kbd>New</kbd></button>
+      <label class="history-search"><span aria-hidden="true">⌕</span><input id="history-search" placeholder="搜索对话" aria-label="搜索对话"></label>
+      <div class="sidebar-caption">最近对话 <button class="ghost tiny" id="sidebar-refresh" aria-label="刷新会话" type="button">↻</button></div>
+      <div id="sidebar-history" class="sidebar-history"></div>
+      <details class="management-nav"><summary>◫ &nbsp; 工作空间管理</summary>
       <nav class="rail-nav">
         <button class="rail-btn active" data-view="dashboard" type="button">总览</button>
         <button class="rail-btn" data-view="run" type="button">工作台</button>
@@ -49,6 +55,7 @@
         <button class="rail-btn" data-view="capabilities" type="button">助手与能力</button>
         <button class="rail-btn" data-view="settings" type="button">设置</button>
       </nav>
+      </details>
       <div class="rail-foot">
         <div class="status-row">
           <span class="pulse" aria-hidden="true"></span>
@@ -165,9 +172,10 @@
 
       <div class="col workspace-col">
         <div id="welcome-panel" class="welcome-panel">
-          <p class="eyebrow">AGENT WORKSPACE / 与想法一起前进</p>
-          <h2>从一个问题，<br>到一件完成的事。</h2>
-          <p class="lede">问一个问题，梳理一段想法，或把具体工作交给助手。</p>
+          <div class="welcome-symbol" aria-hidden="true">✳</div>
+          <p class="eyebrow">YOUR IDEAS, IN MOTION</p>
+          <h2>一起，把想法变成<span>下一步。</span></h2>
+          <p class="lede">从一个问题开始。调研、创作、构建，在同一段对话里完成。</p>
           <div id="template-grid" class="template-grid"></div>
           <div class="ask-box">
             <input id="goal-name" maxlength="120" placeholder="例如：为 IT 公司做一版官网首页" autocomplete="off" data-lpignore="true" data-1p-ignore>
@@ -188,7 +196,7 @@
           <div class="col-head">
             <div>
               <p class="eyebrow" id="active-meta">处理中</p>
-              <h2 id="active-title">当前工作</h2>
+              <h2 id="active-title">新的对话</h2>
             </div>
             <div class="head-actions">
               <button class="ghost" id="back-welcome" type="button">新建</button>
@@ -202,8 +210,9 @@
           <div id="chat-state" class="chat-state" role="status" aria-live="polite"></div>
           <form id="chat-composer" class="chat-composer">
             <label for="chat-input" class="sr-only">发送消息</label>
-            <textarea id="chat-input" rows="2" maxlength="8000" placeholder="继续追问，或补充新的要求…" autocomplete="off"></textarea>
-            <div class="composer-footer"><span>Enter 发送 · Shift + Enter 换行</span><button class="primary" id="chat-send" type="submit">发送 ↑</button></div>
+            <textarea id="chat-input" rows="2" maxlength="8000" placeholder="问点什么，或把下一件事交给我…" autocomplete="off"></textarea>
+            <div class="composer-footer"><div class="composer-tools"><span class="composer-agent">✳ Workspace</span><label class="composer-mode"><span class="sr-only">工作方式</span><select id="chat-mode" aria-label="工作方式"><option value="auto">自动判断</option><option value="chat">对话</option><option value="task">执行任务</option></select></label></div><div class="composer-submit"><button id="composer-stop" class="ghost" type="button" hidden>■ 停止</button><button class="primary" id="chat-send" type="submit" aria-label="发送消息">↑</button></div></div>
+            <div class="composer-hint">Enter 发送 · Shift + Enter 换行 <span>重要结果请核实</span></div>
           </form>
           <details class="execution-details"><summary>执行进度</summary>
           <div id="progress-strip" class="progress-strip"></div>
@@ -492,6 +501,7 @@
   </dialog>
 
   <script src="/assets/js/chat-ui.js"></script>
+  <script src="/assets/js/timeline-ui.js"></script>
   <script src="/assets/js/app.js"></script>
 </body>
 </html>

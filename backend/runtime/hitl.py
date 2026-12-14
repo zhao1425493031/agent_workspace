@@ -68,7 +68,7 @@ async def ask_user(task_id: str, args: dict[str, Any]) -> tuple[bool, str]:
     return False, "等待用户回复超时"
 
 
-async def post_user_message(task_id: str, content: str) -> str:
+async def post_user_message(task_id: str, content: str, *, execution_mode: str | None = None) -> str:
     from backend.models.task import Task
     msg_id = str(uuid.uuid4())
     async with session_scope() as session:
@@ -77,6 +77,8 @@ async def post_user_message(task_id: str, content: str) -> str:
         task = await session.get(Task, task_id)
         if task is None:
             raise HTTPException(status_code=404, detail="会话不存在")
+        if execution_mode in {"auto", "chat", "task"}:
+            task.execution_mode = execution_mode
         if task.status == "cancelling":
             raise HTTPException(status_code=409, detail="正在停止，请稍后发送")
         if task.status in {"completed", "failed", "cancelled", "timed_out"}:
