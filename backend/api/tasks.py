@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.deps import get_db
-from backend.api.deps_auth import require_api_token
+from backend.api.deps_auth import require_api_token, require_roles
 from backend.db.session import get_session_factory
 from backend.models.collab import TaskComment, TaskShare
 from backend.models.runtime import Approval, Artifact
@@ -29,6 +29,7 @@ from backend.schemas.task import (
     TaskMessageCreate,
     TaskRead,
 )
+from backend.services.access import Actor, actor_from_request, assert_can_access_owned, ownership_key
 from backend.services.task_service import TaskService
 
 router = APIRouter(
@@ -49,8 +50,10 @@ class ShareCreate(BaseModel):
 
 
 @router.get("", response_model=TaskListResponse)
-async def list_tasks(session: AsyncSession = Depends(get_db)) -> TaskListResponse:
-    return await TaskService(session).list_tasks()
+async def list_tasks(
+    request: Request, session: AsyncSession = Depends(get_db)
+) -> TaskListResponse:
+    return await TaskService(session).list_tasks(actor_from_request(request))
 
 
 @router.post("", response_model=TaskRead, status_code=201)
@@ -59,7 +62,11 @@ async def create_task(
     request: Request,
     session: AsyncSession = Depends(get_db),
 ) -> TaskRead:
-    row = await TaskService(session).create_task(payload)
+    actor = actor_from_request(request)
+    from backend.runtime.quota import assert_can_create_task
+
+    await assert_can_create_task(session, actor)
+    row = await TaskService(session).create_task(payload, actor=actor)
     await write_audit(
         action="task.create",
         actor=str(getattr(request.state, "api_actor", "")),
@@ -70,67 +77,135 @@ async def create_task(
     return row
 
 
+@router.post("/claim-orphans", dependencies=[Depends(require_roles("admin"))])
+async def claim_orphans(request: Request, session: AsyncSession = Depends(get_db)):
+    actor = actor_from_request(request)
+    owner = ownership_key(actor) or "admin"
+    count = await TaskService(session).claim_orphan_tasks(owner=owner)
+    await write_audit(
+        action="task.claim_orphans",
+        actor=actor.actor,
+        role=actor.role,
+        resource="tasks",
+        detail=f"claimed={count} owner={owner}",
+    )
+    return {"claimed": count, "owner": owner}
+
+
 @router.post("/{task_id}/messages")
-async def inject_message(task_id: str, payload: TaskMessageCreate):
+async def inject_message(
+    task_id: str, payload: TaskMessageCreate, request: Request, session: AsyncSession = Depends(get_db)
+):
+    task = await session.get(Task, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    assert_can_access_owned(created_by=task.created_by, actor=actor_from_request(request))
     msg_id = await post_user_message(task_id, payload.content, execution_mode=payload.execution_mode)
     return {"id": msg_id, "ok": True}
 
 
 @router.get("/approvals/pending", response_model=list[ApprovalRead])
-async def pending_approvals(session: AsyncSession = Depends(get_db)) -> list[ApprovalRead]:
+async def pending_approvals(
+    request: Request, session: AsyncSession = Depends(get_db)
+) -> list[ApprovalRead]:
+    actor = actor_from_request(request)
     rows = (
         await session.execute(
             select(Approval).where(Approval.status == "pending").order_by(Approval.created_at.desc())
         )
     ).scalars().all()
-    return [ApprovalRead.model_validate(x) for x in rows]
+    if actor.is_admin:
+        return [ApprovalRead.model_validate(x) for x in rows]
+    owner = ownership_key(actor)
+    visible: list[ApprovalRead] = []
+    for row in rows:
+        task = await session.get(Task, row.task_id)
+        if task and task.created_by == owner:
+            visible.append(ApprovalRead.model_validate(row))
+    return visible
 
 
 @router.post("/approvals/{approval_id}/decide", response_model=ApprovalRead)
-async def decide(approval_id: str, approve: bool = True) -> ApprovalRead:
+async def decide(
+    approval_id: str, request: Request, approve: bool = True, session: AsyncSession = Depends(get_db)
+) -> ApprovalRead:
+    row = await session.get(Approval, approval_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="审批不存在")
+    task = await session.get(Task, row.task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    actor = actor_from_request(request)
+    assert_can_access_owned(created_by=task.created_by, actor=actor)
     try:
-        row = await decide_approval(approval_id, approve)
+        decided = await decide_approval(approval_id, approve, actor=actor)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return ApprovalRead.model_validate(row)
+    await write_audit(
+        action="approval.decide",
+        actor=actor.actor,
+        role=actor.role,
+        resource=approval_id,
+        detail=f"approve={approve} tool={row.tool_name}",
+    )
+    return ApprovalRead.model_validate(decided)
 
 
 @router.get("/artifacts/{artifact_id}/download")
-async def download_artifact(artifact_id: str, session: AsyncSession = Depends(get_db)):
-    path, row = await TaskService(session).get_artifact_file(artifact_id)
+async def download_artifact(
+    artifact_id: str, request: Request, session: AsyncSession = Depends(get_db)
+):
+    path, row = await TaskService(session).get_artifact_file(
+        artifact_id, actor=actor_from_request(request)
+    )
     return FileResponse(path, filename=row.name, media_type=row.content_type)
 
 
 @router.get("/{task_id}", response_model=TaskDetail)
-async def get_task(task_id: str, session: AsyncSession = Depends(get_db)) -> TaskDetail:
-    return await TaskService(session).get_task(task_id)
+async def get_task(
+    task_id: str, request: Request, session: AsyncSession = Depends(get_db)
+) -> TaskDetail:
+    return await TaskService(session).get_task(task_id, actor=actor_from_request(request))
 
 
 @router.post("/{task_id}/cancel", response_model=TaskRead)
-async def cancel_task(task_id: str, session: AsyncSession = Depends(get_db)) -> TaskRead:
-    return await TaskService(session).cancel_task(task_id)
+async def cancel_task(
+    task_id: str, request: Request, session: AsyncSession = Depends(get_db)
+) -> TaskRead:
+    return await TaskService(session).cancel_task(task_id, actor=actor_from_request(request))
 
 
 @router.post("/{task_id}/retry", response_model=TaskRead)
-async def retry_task(task_id: str, session: AsyncSession = Depends(get_db)) -> TaskRead:
-    return await TaskService(session).retry_task(task_id)
+async def retry_task(
+    task_id: str, request: Request, session: AsyncSession = Depends(get_db)
+) -> TaskRead:
+    return await TaskService(session).retry_task(task_id, actor=actor_from_request(request))
 
 
 @router.post("/{task_id}/rerun", response_model=TaskRead, status_code=201)
-async def rerun_task(task_id: str, session: AsyncSession = Depends(get_db)) -> TaskRead:
-    return await TaskService(session).rerun_task(task_id)
+async def rerun_task(
+    task_id: str, request: Request, session: AsyncSession = Depends(get_db)
+) -> TaskRead:
+    return await TaskService(session).rerun_task(task_id, actor=actor_from_request(request))
 
 
 @router.get("/{task_id}/events")
 async def list_events(
-    task_id: str, after_seq: int = 0, session: AsyncSession = Depends(get_db)
+    task_id: str,
+    request: Request,
+    after_seq: int = 0,
+    session: AsyncSession = Depends(get_db),
 ):
-    items = await TaskService(session).list_events_after(task_id, after_seq)
+    items = await TaskService(session).list_events_after(
+        task_id, after_seq, actor=actor_from_request(request)
+    )
     return {"items": items}
 
 
 @router.get("/{task_id}/stream")
 async def stream_events(task_id: str, request: Request, after_seq: int = 0):
+    actor = actor_from_request(request)
+
     async def event_generator():
         try:
             after = max(0, after_seq, int(request.headers.get("last-event-id", "0")))
@@ -144,7 +219,9 @@ async def stream_events(task_id: str, request: Request, after_seq: int = 0):
             async with factory() as session:
                 service = TaskService(session)
                 try:
-                    detail = await service.get_task(task_id, after_seq=after, include_logs=False)
+                    detail = await service.get_task(
+                        task_id, after_seq=after, include_logs=False, actor=actor
+                    )
                 except HTTPException:
                     yield f"event: error\ndata: {json.dumps({'detail': 'not found'})}\n\n"
                     return
@@ -179,7 +256,13 @@ async def stream_events(task_id: str, request: Request, after_seq: int = 0):
 
 
 @router.get("/{task_id}/artifacts/download")
-async def download_archive(task_id: str):
+async def download_archive(
+    task_id: str, request: Request, session: AsyncSession = Depends(get_db)
+):
+    task = await session.get(Task, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    assert_can_access_owned(created_by=task.created_by, actor=actor_from_request(request))
     from io import BytesIO
     from backend.runtime.archive import build_archive
     content, _ = await build_archive(task_id)
@@ -189,10 +272,13 @@ async def download_archive(task_id: str):
 
 
 @router.get("/{task_id}/comments")
-async def list_comments(task_id: str, session: AsyncSession = Depends(get_db)):
+async def list_comments(
+    task_id: str, request: Request, session: AsyncSession = Depends(get_db)
+):
     task = await session.get(Task, task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在")
+    assert_can_access_owned(created_by=task.created_by, actor=actor_from_request(request))
     rows = (
         await session.execute(
             select(TaskComment)
@@ -221,6 +307,7 @@ async def add_comment(
     task = await session.get(Task, task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在")
+    assert_can_access_owned(created_by=task.created_by, actor=actor_from_request(request))
     row = TaskComment(
         id=str(uuid.uuid4()),
         task_id=task_id,
@@ -240,20 +327,33 @@ async def add_comment(
 
 @router.post("/{task_id}/share", status_code=201)
 async def create_share(
-    task_id: str, payload: ShareCreate, session: AsyncSession = Depends(get_db)
+    task_id: str,
+    payload: ShareCreate,
+    request: Request,
+    session: AsyncSession = Depends(get_db),
 ):
+    actor = actor_from_request(request)
     task = await session.get(Task, task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在")
+    assert_can_access_owned(created_by=task.created_by, actor=actor)
     token = secrets.token_urlsafe(24)
+    days = max(1, min(int(payload.days), 90))
     row = TaskShare(
         token=token,
         task_id=task_id,
-        expires_at=datetime.now(timezone.utc) + timedelta(days=payload.days),
+        expires_at=datetime.now(timezone.utc) + timedelta(days=days),
         created_at=datetime.now(timezone.utc),
     )
     session.add(row)
     await session.commit()
+    await write_audit(
+        action="share.create",
+        actor=actor.actor,
+        role=actor.role,
+        resource=task_id,
+        detail=f"token={token[:8]}*** days={days}",
+    )
     return {
         "token": token,
         "url": f"/share.html?token={token}",
@@ -261,17 +361,42 @@ async def create_share(
     }
 
 
+@router.delete("/{task_id}/share/{token}", status_code=204)
+async def revoke_share(
+    task_id: str, token: str, request: Request, session: AsyncSession = Depends(get_db)
+):
+    actor = actor_from_request(request)
+    task = await session.get(Task, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    assert_can_access_owned(created_by=task.created_by, actor=actor)
+    row = await session.get(TaskShare, token)
+    if row is None or row.task_id != task_id:
+        raise HTTPException(status_code=404, detail="分享不存在")
+    await session.delete(row)
+    await session.commit()
+    await write_audit(
+        action="share.revoke",
+        actor=actor.actor,
+        role=actor.role,
+        resource=task_id,
+        detail=f"token={token[:8]}***",
+    )
+    return None
+
+
 @share_router.get("/api/share/{token}")
 async def get_shared_task(token: str, session: AsyncSession = Depends(get_db)):
     row = await session.get(TaskShare, token)
     if row is None:
         raise HTTPException(status_code=404, detail="分享不存在或已失效")
-    if row.expires_at:
-        exp = row.expires_at
-        if exp.tzinfo is None:
-            exp = exp.replace(tzinfo=timezone.utc)
-        if exp < datetime.now(timezone.utc):
-            raise HTTPException(status_code=410, detail="分享已过期")
+    if row.expires_at is None:
+        raise HTTPException(status_code=410, detail="分享已失效（缺少过期时间）")
+    exp = row.expires_at
+    if exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if exp < datetime.now(timezone.utc):
+        raise HTTPException(status_code=410, detail="分享已过期")
     task = await session.get(Task, row.task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在")
@@ -280,15 +405,18 @@ async def get_shared_task(token: str, session: AsyncSession = Depends(get_db)):
             select(Artifact).where(Artifact.task_id == task.id).order_by(Artifact.created_at.asc())
         )
     ).scalars().all()
+    # Redact long results for public share surface.
+    result = (task.result or "")[:4000]
     return {
         "id": task.id,
         "name": task.name,
-        "description": task.description,
+        "description": (task.description or "")[:2000],
         "agent": task.agent,
         "status": task.status,
-        "result": (task.result or "")[:8000],
-        "error_message": task.error_message or "",
+        "result": result,
+        "error_message": (task.error_message or "")[:500],
         "updated_at": task.updated_at.isoformat() if task.updated_at else None,
+        "expires_at": exp.isoformat(),
         "artifacts": [
             {"id": a.id, "name": a.name, "size_bytes": a.size_bytes, "content_type": a.content_type}
             for a in artifacts

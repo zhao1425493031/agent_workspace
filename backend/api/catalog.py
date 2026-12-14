@@ -6,10 +6,13 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from fastapi import Request
+
 from backend.api.deps import get_db
-from backend.api.deps_auth import require_api_token
+from backend.api.deps_auth import require_api_token, require_roles
 from backend.core.config import get_settings
 from backend.models.agent import ModelConfig
+from backend.runtime.audit import write_audit
 from backend.schemas.catalog import (
     AgentCreate,
     AgentRead,
@@ -22,6 +25,7 @@ from backend.schemas.catalog import (
     ToolRead,
     ToolUpdate,
 )
+from backend.services.access import actor_from_request
 from backend.services.catalog_service import CatalogService
 
 router = APIRouter(tags=["catalog"], dependencies=[Depends(require_api_token)])
@@ -79,23 +83,69 @@ async def list_models(session: AsyncSession = Depends(get_db)) -> list[ModelConf
     return await CatalogService(session).list_models()
 
 
-@router.post("/api/models", response_model=ModelConfigRead, status_code=201)
+@router.post(
+    "/api/models",
+    response_model=ModelConfigRead,
+    status_code=201,
+    dependencies=[Depends(require_roles("admin"))],
+)
 async def create_model(
-    payload: ModelConfigCreate, session: AsyncSession = Depends(get_db)
+    payload: ModelConfigCreate,
+    request: Request,
+    session: AsyncSession = Depends(get_db),
 ) -> ModelConfigRead:
-    return await CatalogService(session).create_model(payload)
+    row = await CatalogService(session).create_model(payload)
+    actor = actor_from_request(request)
+    await write_audit(
+        action="model.create",
+        actor=actor.actor,
+        role=actor.role,
+        resource=row.id,
+        detail=row.name,
+    )
+    return row
 
 
-@router.patch("/api/models/{model_id}", response_model=ModelConfigRead)
+@router.patch(
+    "/api/models/{model_id}",
+    response_model=ModelConfigRead,
+    dependencies=[Depends(require_roles("admin"))],
+)
 async def update_model(
-    model_id: str, payload: ModelConfigUpdate, session: AsyncSession = Depends(get_db)
+    model_id: str,
+    payload: ModelConfigUpdate,
+    request: Request,
+    session: AsyncSession = Depends(get_db),
 ) -> ModelConfigRead:
-    return await CatalogService(session).update_model(model_id, payload)
+    row = await CatalogService(session).update_model(model_id, payload)
+    actor = actor_from_request(request)
+    await write_audit(
+        action="model.update",
+        actor=actor.actor,
+        role=actor.role,
+        resource=model_id,
+        detail=row.name,
+    )
+    return row
 
 
-@router.delete("/api/models/{model_id}", status_code=204)
-async def delete_model(model_id: str, session: AsyncSession = Depends(get_db)) -> None:
+@router.delete(
+    "/api/models/{model_id}",
+    status_code=204,
+    dependencies=[Depends(require_roles("admin"))],
+)
+async def delete_model(
+    model_id: str, request: Request, session: AsyncSession = Depends(get_db)
+) -> None:
     await CatalogService(session).delete_model(model_id)
+    actor = actor_from_request(request)
+    await write_audit(
+        action="model.delete",
+        actor=actor.actor,
+        role=actor.role,
+        resource=model_id,
+        detail="",
+    )
 
 
 @router.get("/api/agents", response_model=list[AgentRead])
@@ -105,21 +155,34 @@ async def list_agents(
     return await CatalogService(session).list_agents(enabled_only=enabled_only)
 
 
-@router.post("/api/agents", response_model=AgentRead, status_code=201)
+@router.post(
+    "/api/agents",
+    response_model=AgentRead,
+    status_code=201,
+    dependencies=[Depends(require_roles("admin"))],
+)
 async def create_agent(
     payload: AgentCreate, session: AsyncSession = Depends(get_db)
 ) -> AgentRead:
     return await CatalogService(session).create_agent(payload)
 
 
-@router.patch("/api/agents/{agent_id}", response_model=AgentRead)
+@router.patch(
+    "/api/agents/{agent_id}",
+    response_model=AgentRead,
+    dependencies=[Depends(require_roles("admin"))],
+)
 async def update_agent(
     agent_id: str, payload: AgentUpdate, session: AsyncSession = Depends(get_db)
 ) -> AgentRead:
     return await CatalogService(session).update_agent(agent_id, payload)
 
 
-@router.delete("/api/agents/{agent_id}", status_code=204)
+@router.delete(
+    "/api/agents/{agent_id}",
+    status_code=204,
+    dependencies=[Depends(require_roles("admin"))],
+)
 async def delete_agent(agent_id: str, session: AsyncSession = Depends(get_db)) -> None:
     await CatalogService(session).delete_agent(agent_id)
 
@@ -129,20 +192,33 @@ async def list_tools(session: AsyncSession = Depends(get_db)) -> list[ToolRead]:
     return await CatalogService(session).list_tools()
 
 
-@router.post("/api/tools", response_model=ToolRead, status_code=201)
+@router.post(
+    "/api/tools",
+    response_model=ToolRead,
+    status_code=201,
+    dependencies=[Depends(require_roles("admin"))],
+)
 async def create_tool(
     payload: ToolCreate, session: AsyncSession = Depends(get_db)
 ) -> ToolRead:
     return await CatalogService(session).create_tool(payload)
 
 
-@router.patch("/api/tools/{tool_id}", response_model=ToolRead)
+@router.patch(
+    "/api/tools/{tool_id}",
+    response_model=ToolRead,
+    dependencies=[Depends(require_roles("admin"))],
+)
 async def update_tool(
     tool_id: str, payload: ToolUpdate, session: AsyncSession = Depends(get_db)
 ) -> ToolRead:
     return await CatalogService(session).update_tool(tool_id, payload)
 
 
-@router.delete("/api/tools/{tool_id}", status_code=204)
+@router.delete(
+    "/api/tools/{tool_id}",
+    status_code=204,
+    dependencies=[Depends(require_roles("admin"))],
+)
 async def delete_tool(tool_id: str, session: AsyncSession = Depends(get_db)) -> None:
     await CatalogService(session).delete_tool(tool_id)

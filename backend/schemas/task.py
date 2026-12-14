@@ -62,6 +62,8 @@ class ApprovalRead(BaseModel):
     arguments_json: str
     reason: str
     status: str
+    approval_chain_json: str = "[]"
+    approval_step: int = 0
     created_at: datetime
     decided_at: datetime | None = None
 
@@ -79,6 +81,7 @@ class TaskRead(BaseModel):
     error_message: str = ""
     attempt: int = 0
     max_attempts: int = 3
+    created_by: str | None = None
     created_at: datetime
     updated_at: datetime
     started_at: datetime | None = None

@@ -50,6 +50,12 @@ async def save_answer(task_id: str, text: str) -> None:
 def route_mode(text: str, requested: str) -> str:
     if requested in {"chat", "task"}:
         return requested
+    from backend.core.config import get_settings
+
+    if get_settings().intent_route_llm:
+        classified = _llm_route_mode(text)
+        if classified in {"chat", "task"}:
+            return classified
     if text.strip().lower().startswith(("如何", "怎样", "怎么", "什么是", "解释", "how to ", "what is ", "explain ")):
         return "chat"
     # Only explicit production/action requests activate the execution workflow.
@@ -57,3 +63,13 @@ def route_mode(text: str, requested: str) -> str:
                "做一个", "做一版", "执行", "保存为", "导出", "调研", "build ", "create ",
                "implement ", "fix ", "write ", "research ")
     return "task" if any(k in text.lower() for k in actions) else "chat"
+
+
+def _llm_route_mode(text: str) -> str | None:
+    """Optional LLM classifier placeholder.
+
+    Full model-backed routing needs catalog credentials in async path; when
+    INTENT_ROUTE_LLM is on but credentials are unavailable, heuristics apply.
+    """
+    _ = text
+    return None

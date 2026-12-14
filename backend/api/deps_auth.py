@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import time
 from collections import defaultdict, deque
+from collections.abc import Callable
 
-from fastapi import Header, HTTPException, Query, Request
+from fastapi import Depends, Header, HTTPException, Query, Request
 
 from backend.core.config import get_settings
 from backend.db.session import get_session_factory
@@ -56,11 +57,12 @@ async def require_api_token(
 
     # 1) Service / machine tokens
     if roles and provided in roles:
-        _rate_limit(provided)
+        await _rate_limit_async(provided)
         role = roles[provided]
         request.state.api_role = role
         request.state.api_actor = provided[:8] + "***"
         request.state.auth_type = "api_token"
+        request.state.user_id = None
         if role == "viewer" and request.method not in {"GET", "HEAD", "OPTIONS"}:
             raise HTTPException(status_code=403, detail="viewer 角色只读")
         return {"role": role, "token_prefix": provided[:8], "auth_type": "api_token"}
@@ -71,7 +73,7 @@ async def require_api_token(
         user = await auth_service.get_user_by_session(session, provided)
         if user is None:
             raise HTTPException(status_code=401, detail="未授权：需要有效的登录或 API Token")
-        _rate_limit("user:" + user.id)
+        await _rate_limit_async("user:" + user.id)
         request.state.api_role = user.role
         request.state.api_actor = user.username
         request.state.auth_type = "session"
@@ -82,11 +84,34 @@ async def require_api_token(
             "role": user.role,
             "username": user.username,
             "auth_type": "session",
+            "user_id": user.id,
         }
 
 
-def require_roles(*allowed: str):
-    async def _dep(auth: dict = None):  # type: ignore[assignment]
+async def _rate_limit_async(key: str) -> None:
+    settings = get_settings()
+    redis_url = (getattr(settings, "redis_url", None) or "").strip()
+    if redis_url:
+        try:
+            from backend.runtime.rate_limit import redis_rate_limit
+
+            await redis_rate_limit(key, settings.rate_limit_per_minute)
+            return
+        except Exception:  # noqa: BLE001
+            pass
+    _rate_limit(key)
+
+
+def require_roles(*allowed: str) -> Callable:
+    allowed_set = {a.strip().lower() for a in allowed if a and a.strip()}
+
+    async def _dep(auth: dict = Depends(require_api_token)) -> dict:
+        role = str(auth.get("role") or "").lower()
+        if allowed_set and role not in allowed_set:
+            raise HTTPException(
+                status_code=403,
+                detail=f"需要角色：{', '.join(sorted(allowed_set))}",
+            )
         return auth
 
     return _dep

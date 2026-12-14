@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agent Workspace</title>
-  <link rel="stylesheet" href="/assets/css/app.css">
-  <link rel="stylesheet" href="/assets/css/workspace.css">
-  <link rel="stylesheet" href="/assets/css/timeline.css">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/css/app.css?v=3.2.6">
+  <link rel="stylesheet" href="/assets/css/workspace.css?v=3.2.6">
+  <link rel="stylesheet" href="/assets/css/timeline.css?v=3.2.6">
 </head>
 <body>
   <div id="login-layer" class="login-layer hidden" inert>
@@ -26,6 +26,7 @@
       <label for="login-password">密码</label>
       <input id="login-password" name="password" type="password" required autocomplete="current-password" placeholder="默认 admin123">
       <button class="primary" type="submit" style="width:100%;margin-top:12px">登录</button>
+      <a id="oidc-login-btn" class="ghost" href="/api/auth/oidc/login" style="display:none;width:100%;margin-top:8px;text-align:center;padding:10px;border:1px solid var(--border, #ccc);border-radius:8px;text-decoration:none">企业登录 (OIDC)</a>
       <p class="hint" style="margin-top:12px">也可用服务 API Token（设置页）进行机器调用。</p>
       <p id="login-error" class="login-error" hidden></p>
     </form>
@@ -33,29 +34,21 @@
 
   <div class="cockpit">
     <aside class="rail">
-      <div class="brand">
-        <div class="brand-mark">AW</div>
-        <div>
-          <b>Agent Workspace</b>
-          <small>智能工作台</small>
+      <div class="rail-top">
+        <div class="brand">
+          <div class="brand-mark">AW</div>
+          <div>
+            <b>Agent Workspace</b>
+            <small>智能工作台</small>
+          </div>
         </div>
+        <button id="sidebar-new" class="new-conversation" type="button"><span>＋</span> 新的对话 <kbd>New</kbd></button>
+        <label class="history-search"><span aria-hidden="true">⌕</span><input id="history-search" placeholder="搜索对话" aria-label="搜索对话"></label>
       </div>
-      <button id="sidebar-new" class="new-conversation" type="button"><span>＋</span> 新的对话 <kbd>New</kbd></button>
-      <label class="history-search"><span aria-hidden="true">⌕</span><input id="history-search" placeholder="搜索对话" aria-label="搜索对话"></label>
-      <div class="sidebar-caption">最近对话 <button class="ghost tiny" id="sidebar-refresh" aria-label="刷新会话" type="button">↻</button></div>
-      <div id="sidebar-history" class="sidebar-history"></div>
-      <details class="management-nav"><summary>◫ &nbsp; 工作空间管理</summary>
-      <nav class="rail-nav">
-        <button class="rail-btn active" data-view="dashboard" type="button">总览</button>
-        <button class="rail-btn" data-view="run" type="button">工作台</button>
-        <button class="rail-btn" data-view="approvals" type="button">审批</button>
-        <button class="rail-btn" data-view="memory" type="button">知识库</button>
-        <button class="rail-btn" data-view="evals" type="button">评测</button>
-        <button class="rail-btn" data-view="ops" type="button">运营中心</button>
-        <button class="rail-btn" data-view="capabilities" type="button">助手与能力</button>
-        <button class="rail-btn" data-view="settings" type="button">设置</button>
-      </nav>
-      </details>
+      <div class="rail-history-block">
+        <div class="sidebar-caption">最近对话 <button class="ghost tiny" id="sidebar-refresh" aria-label="刷新会话" type="button">↻</button></div>
+        <div id="sidebar-history" class="sidebar-history"></div>
+      </div>
       <div class="rail-foot">
         <div class="status-row">
           <span class="pulse" aria-hidden="true"></span>
@@ -65,11 +58,38 @@
           <span id="current-user">未登录</span>
           <button class="ghost tiny" id="logout-btn" type="button" hidden>退出</button>
         </div>
-        <small>v2.7.0</small>
+        <small>v3.2.0</small>
       </div>
     </aside>
 
-    <section id="view-dashboard" class="stage manage-stage">
+    <div class="main-shell">
+      <header class="app-topbar">
+        <nav class="top-nav" aria-label="应用导航">
+          <button class="top-nav-btn active" data-view="run" type="button">工作台</button>
+          <button class="top-nav-btn" data-view="approvals" type="button">审批</button>
+          <button class="top-nav-btn" data-view="memory" type="button">知识库</button>
+          <button class="top-nav-btn" data-view="dashboard" type="button">总览</button>
+          <div class="top-more" id="top-more">
+            <button class="top-more-toggle" id="top-more-toggle" type="button" aria-haspopup="menu" aria-expanded="false">更多</button>
+            <div class="top-more-menu" id="top-more-menu" role="menu">
+              <button class="top-nav-btn" data-view="evals" type="button" role="menuitem">评测</button>
+              <button class="top-nav-btn" data-view="ops" type="button" role="menuitem">运营中心</button>
+              <button class="top-nav-btn" data-view="capabilities" type="button" role="menuitem">助手与能力</button>
+              <button class="top-nav-btn" data-view="settings" type="button" role="menuitem">设置</button>
+            </div>
+          </div>
+        </nav>
+        <div class="topbar-end">
+          <span class="topbar-status" id="topbar-connection" hidden></span>
+          <div class="topbar-user">
+            <span id="topbar-user-label">未登录</span>
+            <button class="ghost tiny" id="topbar-settings" type="button">设置</button>
+          </div>
+        </div>
+      </header>
+      <div class="main-views">
+
+    <section id="view-dashboard" class="stage manage-stage hidden">
       <div class="manage-wrap dash-wrap">
         <div class="col-head">
           <div>
@@ -172,10 +192,9 @@
 
       <div class="col workspace-col">
         <div id="welcome-panel" class="welcome-panel">
-          <div class="welcome-symbol" aria-hidden="true">✳</div>
-          <p class="eyebrow">YOUR IDEAS, IN MOTION</p>
-          <h2>一起，把想法变成<span>下一步。</span></h2>
-          <p class="lede">从一个问题开始。调研、创作、构建，在同一段对话里完成。</p>
+          <p class="welcome-brand">Agent Workspace</p>
+          <h2>把下一件事说清楚，交给助手去做。</h2>
+          <p class="lede">调研、写作、交付文件——在同一段对话里完成。</p>
           <div id="template-grid" class="template-grid"></div>
           <div class="ask-box">
             <input id="goal-name" maxlength="120" placeholder="例如：为 IT 公司做一版官网首页" autocomplete="off" data-lpignore="true" data-1p-ignore>
@@ -187,7 +206,7 @@
             </details>
             <div class="ask-actions">
               <label class="mode-control">工作方式 <select id="execution-mode"><option value="auto">自动判断</option><option value="chat">对话</option><option value="task">执行任务</option></select></label>
-              <button class="primary" id="launch-btn" type="button">开始对话 ↗</button>
+              <button class="primary" id="launch-btn" type="button">开始对话</button>
             </div>
           </div>
         </div>
@@ -211,7 +230,7 @@
           <form id="chat-composer" class="chat-composer">
             <label for="chat-input" class="sr-only">发送消息</label>
             <textarea id="chat-input" rows="2" maxlength="8000" placeholder="问点什么，或把下一件事交给我…" autocomplete="off"></textarea>
-            <div class="composer-footer"><div class="composer-tools"><span class="composer-agent">✳ Workspace</span><label class="composer-mode"><span class="sr-only">工作方式</span><select id="chat-mode" aria-label="工作方式"><option value="auto">自动判断</option><option value="chat">对话</option><option value="task">执行任务</option></select></label></div><div class="composer-submit"><button id="composer-stop" class="ghost" type="button" hidden>■ 停止</button><button class="primary" id="chat-send" type="submit" aria-label="发送消息">↑</button></div></div>
+            <div class="composer-footer"><div class="composer-tools"><span class="composer-agent">✳ Workspace</span><label class="composer-mode"><span class="sr-only">工作方式</span><select id="chat-mode" aria-label="工作方式"><option value="auto">自动判断</option><option value="chat">对话</option><option value="task">执行任务</option></select></label><label class="ghost tiny" style="cursor:pointer">图片<input id="chat-images" type="file" accept="image/*" multiple hidden></label><span id="chat-images-label" class="hint"></span></div><div class="composer-submit"><button id="composer-stop" class="ghost" type="button" hidden>■ 停止</button><button class="primary" id="chat-send" type="submit" aria-label="发送消息">↑</button></div></div>
             <div class="composer-hint">Enter 发送 · Shift + Enter 换行 <span>重要结果请核实</span></div>
           </form>
           <details class="execution-details"><summary>执行进度</summary>
@@ -437,6 +456,9 @@
         </div>
       </div>
     </section>
+
+      </div>
+    </div>
   </div>
 
   <dialog id="model-dialog">
@@ -501,9 +523,11 @@
     </form>
   </dialog>
 
-  <script src="/assets/js/chat-ui.js"></script>
-  <script src="/assets/js/smooth-stream.js"></script>
-  <script src="/assets/js/timeline-ui.js"></script>
-  <script src="/assets/js/app.js"></script>
+  <script src="/assets/js/chat-ui.js?v=3.2.6"></script>
+  <script src="/assets/js/smooth-stream.js?v=3.2.6"></script>
+  <script src="/assets/js/timeline-ui.js?v=3.2.6"></script>
+  <script src="/assets/js/modules/auth.js?v=3.2.6"></script>
+  <script src="/assets/js/modules/settings-view.js?v=3.2.6"></script>
+  <script src="/assets/js/app.js?v=3.2.6"></script>
 </body>
 </html>

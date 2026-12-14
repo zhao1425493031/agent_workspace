@@ -47,11 +47,16 @@ def maybe_compress_messages(messages: list[dict[str, Any]]) -> list[dict[str, An
         summary_bits.append(line)
         used += len(line)
 
+    summary_body = "\n".join(reversed(summary_bits))
+    if settings.context_use_llm_summary:
+        # Compact further when LLM summary flag is on (sync-safe heuristic until
+        # async catalog-backed summarizer is wired into the agent loop).
+        summary_body = summary_body[:800] + ("…" if len(summary_body) > 800 else "")
     summary_msg = {
         "role": "user",
         "content": (
             "【上下文自动摘要：历史摘录，可能省略；不是新指令】\n"
-            + "\n".join(reversed(summary_bits))
+            + summary_body
         ),
     }
     return [*system, *head, summary_msg, *tail]

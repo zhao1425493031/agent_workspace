@@ -40,6 +40,19 @@ def assert_public_http_url(url: str) -> None:
     if lowered in {"localhost", "metadata.google.internal"}:
         raise ValueError("禁止访问本地/元数据地址")
 
+    from backend.core.config import get_settings
+
+    allow = get_settings().egress_allowlist_set
+    if allow:
+        ok = lowered in allow or any(
+            lowered.endswith("." + domain) for domain in allow if not domain.startswith("*.")
+        )
+        if not ok:
+            wild = [d[2:] for d in allow if d.startswith("*.")]
+            ok = any(lowered == w or lowered.endswith("." + w) for w in wild)
+        if not ok:
+            raise ValueError(f"主机不在 EGRESS_ALLOWLIST 中：{lowered}")
+
     # Literal IP in hostname
     try:
         literal = ipaddress.ip_address(lowered)
@@ -47,7 +60,7 @@ def assert_public_http_url(url: str) -> None:
             raise ValueError(f"禁止访问内网/保留地址：{lowered}")
         return
     except ValueError as exc:
-        if "禁止访问" in str(exc):
+        if "禁止访问" in str(exc) or "EGRESS_ALLOWLIST" in str(exc):
             raise
         # not a literal IP — resolve
         pass

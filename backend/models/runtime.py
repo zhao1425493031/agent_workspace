@@ -57,6 +57,8 @@ class Approval(Base):
     arguments_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     reason: Mapped[str] = mapped_column(Text, nullable=False, default="")
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    approval_chain_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    approval_step: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

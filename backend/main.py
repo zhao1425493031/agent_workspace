@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.base import BaseHTTPMiddleware
 
-from backend.api import auth, catalog, evals_api, health, memory, ops, tasks
+from backend.api import auth, catalog, evals_api, health, memory, ops, tasks, uploads
 from backend.core.config import FRONTEND_DIR, get_settings
 from backend.core.logging_setup import setup_logging
 from backend.db.seed import seed_defaults
@@ -43,10 +44,30 @@ def _assert_startup_safe(current) -> None:
     if current.reload:
         raise RuntimeError("APP_ENV=production 时请将 RELOAD=false")
     if current.cors_origins.strip() == "*":
-        print(
-            "[agent-workspace] warn: production CORS_ORIGINS=* 仅适合本机；对外请改为具体来源",
-            flush=True,
+        raise RuntimeError(
+            "APP_ENV=production 禁止 CORS_ORIGINS=*，请改为具体来源"
         )
+    weak_pw = {"", "admin123", "password", "admin", "123456"}
+    if (current.admin_password or "").strip().lower() in weak_pw:
+        raise RuntimeError(
+            "APP_ENV=production 禁止使用弱 ADMIN_PASSWORD（如 admin123）"
+        )
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        response: Response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "frame-ancestors 'none'",
+        )
+        request_id = request.headers.get("x-request-id") or request.headers.get("X-Request-ID")
+        if request_id:
+            response.headers.setdefault("X-Request-ID", request_id)
+        return response
 
 
 @asynccontextmanager
@@ -56,28 +77,40 @@ async def lifespan(_: FastAPI):
     _assert_startup_safe(current)
     print(
         f"[agent-workspace] v{current.app_version} env={current.app_env} "
-        f"mode={current.executor_mode} dialect={current.db_dialect} "
-        f"http://{current.host}:{current.port}",
+        f"run_mode={current.run_mode} mode={current.executor_mode} "
+        f"dialect={current.db_dialect} http://{current.host}:{current.port}",
         flush=True,
     )
     await init_db(current)
     async with get_session_factory()() as session:
         await seed_defaults(session)
-    await worker.start()
-    await scheduler.start()
+    if current.otel_enabled:
+        from backend.runtime.otel_setup import setup_otel
+
+        setup_otel(current)
+    start_worker = current.run_mode in {"all", "worker"}
+    start_scheduler = current.run_mode in {"all", "worker"} and current.scheduler_enabled
+    if start_worker:
+        await worker.start()
+    if start_scheduler:
+        await scheduler.start()
     try:
         yield
     finally:
-        await scheduler.stop()
-        await worker.stop()
+        if start_scheduler:
+            await scheduler.stop()
+        if start_worker:
+            await worker.stop()
         await close_db()
 
 
 app = FastAPI(
     title=settings.app_name,
-    version=settings.app_version,  # v2 agent runtime
+    version=settings.app_version,
     lifespan=lifespan,
 )
+
+app.add_middleware(SecurityHeadersMiddleware)
 
 if settings.cors_origin_list != ["*"] or settings.app_env == "development":
     app.add_middleware(
@@ -96,6 +129,7 @@ app.include_router(tasks.share_router)
 app.include_router(catalog.router)
 app.include_router(memory.router)
 app.include_router(evals_api.router)
+app.include_router(uploads.router)
 app.mount("/assets", StaticFiles(directory=FRONTEND_DIR / "assets"), name="assets")
 
 

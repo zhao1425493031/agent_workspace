@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>分享 · Agent Workspace</title>
-  <link rel="stylesheet" href="/assets/css/app.css">
+  <link rel="stylesheet" href="/assets/css/app.css?v=3.1.0">
+  <link rel="stylesheet" href="/assets/css/timeline.css?v=3.1.0">
 </head>
 <body>
   <div class="share-page">
@@ -17,13 +18,16 @@
         </div>
       </div>
       <div id="share-body" class="hint">加载中…</div>
+      <div id="share-timeline" class="timeline-board" style="margin-top:16px"></div>
     </div>
   </div>
+  <script src="/assets/js/timeline-ui.js?v=3.1.0"></script>
   <script>
     (async function () {
       const params = new URLSearchParams(location.search);
       const token = params.get("token") || "";
       const box = document.getElementById("share-body");
+      const timeline = document.getElementById("share-timeline");
       if (!token) {
         box.textContent = "缺少分享 token";
         return;
@@ -37,10 +41,21 @@
         ).join("") || "<li>无产物</li>";
         box.innerHTML = `
           <h2 style="margin:0 0 8px">${data.name || ""}</h2>
-          <p class="hint">${data.agent || ""} · ${data.status || ""}</p>
-          <pre class="preview-body result-body" style="min-height:160px;margin-top:12px">${(data.result || data.error_message || "暂无结果").slice(0, 8000)}</pre>
+          <p class="hint">${data.agent || ""} · ${data.status || ""}${data.expires_at ? " · 过期 " + data.expires_at : ""}</p>
+          <pre class="preview-body result-body" style="min-height:160px;margin-top:12px">${(data.result || data.error_message || "暂无结果").slice(0, 4000)}</pre>
           <h3 style="margin-top:16px">文件</h3>
           <ul>${arts}</ul>`;
+        if (window.TimelineUI && typeof TimelineUI.renderShare === "function") {
+          TimelineUI.renderShare(timeline, {
+            user: data.description || data.name || "",
+            assistant: data.result || "",
+            status: data.status || ""
+          });
+        } else if (timeline) {
+          timeline.innerHTML = `
+            <div class="tl-item user"><div class="tl-bubble">${(data.description || data.name || "").slice(0, 2000)}</div></div>
+            <div class="tl-item assistant"><div class="tl-bubble">${(data.result || "").slice(0, 4000)}</div></div>`;
+        }
       } catch (err) {
         box.textContent = err.message;
       }

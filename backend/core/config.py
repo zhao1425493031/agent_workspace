@@ -35,19 +35,23 @@ class Settings(BaseSettings):
         return init_settings, dotenv_settings, env_settings, file_secret_settings
 
     app_name: str = "Agent Workspace"
-    app_version: str = "2.7.0"
+    app_version: str = "3.1.0"
     app_env: Literal["development", "production"] = "development"
     debug: bool = False
     secret_key: str = "dev-change-me-agent-workspace-secret"
+    secret_key_previous: str = ""
     api_token: str = ""
     # Comma-separated extra tokens as token:role (admin|operator|viewer)
     api_tokens_extra: str = ""
     # Default local admin (seeded on boot). Change in production.
     admin_password: str = "admin123"
+    local_login_enabled: bool = True
+    run_mode: Literal["all", "api", "worker"] = "all"
 
     host: str = "127.0.0.1"
     port: int = 8020
     reload: bool = False
+    redis_url: str = ""
 
     # sqlite | mysql | postgresql — overridable by DATABASE_URL scheme
     db_dialect: Dialect = "sqlite"
@@ -84,6 +88,7 @@ class Settings(BaseSettings):
     shell_max_output_chars: int = 8000
     shell_backend: Literal["process", "docker"] = "process"
     shell_allowlist: str = "python,python3,pip,pytest,node,npm,npx,git,ls,dir,type,cat,echo,pwd,whoami,rg,findstr"
+    shell_allowlist_production: str = "python,python3,pytest,node,git,ls,dir,type,cat,echo,pwd,whoami,rg,findstr"
     docker_image: str = "python:3.11-slim"
     docker_network_disabled: bool = True
     memory_inject_limit: int = 5
@@ -91,6 +96,8 @@ class Settings(BaseSettings):
     llm_stream: bool = True
     context_max_messages: int = 24
     context_summarize_chars: int = 6000
+    context_use_llm_summary: bool = False
+    intent_route_llm: bool = False
     worker_concurrency: int = 2
     browser_enabled: bool = True
     browser_timeout_sec: int = 30
@@ -99,6 +106,33 @@ class Settings(BaseSettings):
     scheduler_enabled: bool = True
     scheduler_poll_sec: float = 15.0
     rate_limit_per_minute: int = 120
+    quota_tasks_per_day: int = 0
+    quota_tokens_per_month: int = 0
+    egress_allowlist: str = ""
+    approval_chain: str = ""
+    audit_retention_days: int = 90
+    alert_webhook_url: str = ""
+    alert_cpu_percent: float = 90.0
+    alert_memory_percent: float = 90.0
+
+    # OIDC SSO
+    oidc_issuer: str = ""
+    oidc_client_id: str = ""
+    oidc_client_secret: str = ""
+    oidc_redirect_uri: str = "http://127.0.0.1:8020/api/auth/oidc/callback"
+    oidc_scopes: str = "openid profile email"
+    oidc_role_claim: str = "groups"
+    oidc_admin_groups: str = "admin,admins"
+    oidc_operator_groups: str = "operator,operators,developers"
+    oidc_viewer_groups: str = "viewer,viewers,readonly"
+
+    # Embeddings / observability
+    embedding_provider: Literal["local", "openai_compatible"] = "local"
+    embedding_base_url: str = ""
+    embedding_api_key: str = ""
+    embedding_model: str = "text-embedding-3-small"
+    otel_enabled: bool = False
+    otel_exporter_otlp_endpoint: str = ""
 
     cors_origins: str = Field(default="*")
 
@@ -121,7 +155,14 @@ class Settings(BaseSettings):
 
     @property
     def shell_allowlist_set(self) -> set[str]:
-        return {x.strip().lower() for x in self.shell_allowlist.split(",") if x.strip()}
+        raw = self.shell_allowlist
+        if self.app_env == "production" and self.shell_allowlist_production.strip():
+            raw = self.shell_allowlist_production
+        return {x.strip().lower() for x in raw.split(",") if x.strip()}
+
+    @property
+    def egress_allowlist_set(self) -> set[str]:
+        return {x.strip().lower() for x in self.egress_allowlist.split(",") if x.strip()}
 
     @property
     def api_token_roles(self) -> dict[str, str]:

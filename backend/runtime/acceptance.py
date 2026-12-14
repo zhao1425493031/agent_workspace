@@ -2,12 +2,21 @@
 from __future__ import annotations
 import ast
 import json
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from sqlalchemy import select
 from backend.db.session import session_scope
 from backend.models.runtime import Artifact
 from backend.runtime import artifacts
 from backend.runtime.delivery import extract_embedded_files
+
+AcceptanceHook = Callable[[str, str, str, str], Awaitable[list[str]] | list[str]]
+_HOOKS: list[AcceptanceHook] = []
+
+
+def register_acceptance_hook(hook: AcceptanceHook) -> None:
+    """Extension point for enterprise/business acceptance checks."""
+    _HOOKS.append(hook)
 
 
 def validate_content(name: str, content: str) -> str | None:
@@ -52,4 +61,10 @@ async def check_delivery(task_id: str, latest: str, kind: str, text: str) -> lis
     errors = [error for n, c in selected if (error := validate_content(n, c))]
     if "可下载" in latest and not candidates:
         errors.append("未生成要求的可下载文件")
+    for hook in _HOOKS:
+        extra = hook(task_id, latest, kind, text)
+        if hasattr(extra, "__await__"):
+            extra = await extra  # type: ignore[misc]
+        if extra:
+            errors.extend(list(extra))
     return errors

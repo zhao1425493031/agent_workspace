@@ -43,6 +43,9 @@ async def request_and_wait_approval(
         return True
 
     approval_id = str(uuid.uuid4())
+    chain = [x.strip() for x in (settings.approval_chain or "").split(",") if x.strip()]
+    if force and not chain:
+        chain = ["operator", "admin"] if settings.app_env == "production" else ["operator"]
     async with session_scope() as session:
         session.add(
             Approval(
@@ -52,6 +55,8 @@ async def request_and_wait_approval(
                 arguments_json=json.dumps(arguments, ensure_ascii=False),
                 reason=reason or f"工具 {tool_name} 需要确认后才能执行",
                 status="pending",
+                approval_chain_json=json.dumps(chain, ensure_ascii=False),
+                approval_step=0,
                 created_at=datetime.now(timezone.utc),
             )
         )
@@ -128,18 +133,51 @@ async def request_and_wait_approval(
     return False
 
 
-async def decide_approval(approval_id: str, approve: bool) -> Approval:
+async def decide_approval(approval_id: str, approve: bool, actor=None) -> Approval:
     async with session_scope() as session:
         row = await session.get(Approval, approval_id)
         if row is None:
             raise ValueError("审批不存在")
         if row.status != "pending":
             raise ValueError(f"审批已结束（{row.status}）")
+
+        # Multi-step chain: approval_chain_json like ["operator","admin"]
+        chain: list[str] = []
+        try:
+            chain = json.loads(getattr(row, "approval_chain_json", None) or "[]")
+        except json.JSONDecodeError:
+            chain = []
+        step = int(getattr(row, "approval_step", 0) or 0)
+        if chain and approve:
+            required = (chain[step] if step < len(chain) else chain[-1]).lower()
+            role = str(getattr(actor, "role", "") or "").lower() if actor else ""
+            if role and role != required and role != "admin":
+                raise ValueError(f"当前步骤需要角色 {required}")
+            if step + 1 < len(chain) and role != "admin":
+                row.approval_step = step + 1
+                row.status = "pending"
+                row.decided_at = None
+                await session.flush()
+                await session.refresh(row)
+                session.expunge(row)
+                await emit_event(
+                    row.task_id,
+                    "approval",
+                    title=f"审批推进到下一步：{chain[step + 1]}",
+                    payload={
+                        "approval_id": approval_id,
+                        "status": "pending",
+                        "step": step + 1,
+                        "chain": chain,
+                    },
+                    log_level="warn",
+                )
+                return row
+
         row.status = "approved" if approve else "rejected"
         row.decided_at = datetime.now(timezone.utc)
         await session.flush()
         await session.refresh(row)
-        # Detach for response after session closes
         session.expunge(row)
         return row
 

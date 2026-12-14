@@ -40,7 +40,7 @@ def _schedule_dict(r: Schedule) -> dict:
     }
 
 
-@router.get("/api/metrics")
+@router.get("/api/metrics", dependencies=[Depends(require_api_token)])
 async def metrics():
     return PlainTextResponse(prometheus_text(), media_type="text/plain; version=0.0.4")
 
@@ -203,6 +203,23 @@ async def monitor():
     }
 
 
+@router.get("/api/ops/alert-settings", dependencies=[Depends(require_api_token)])
+async def get_alert_settings():
+    settings = get_settings()
+    return {
+        "alert_webhook_url_set": bool(settings.alert_webhook_url),
+        "alert_cpu_percent": settings.alert_cpu_percent,
+        "alert_memory_percent": settings.alert_memory_percent,
+    }
+
+
+@router.post("/api/ops/check-alerts", dependencies=[Depends(require_api_token)])
+async def check_alerts():
+    from backend.runtime.alerts import maybe_fire_resource_alerts
+
+    return await maybe_fire_resource_alerts()
+
+
 @router.get("/api/audit", dependencies=[Depends(require_api_token)])
 async def list_audit(session: AsyncSession = Depends(get_db), limit: int = 50):
     rows = (
@@ -248,8 +265,17 @@ async def list_schedules(session: AsyncSession = Depends(get_db)):
     return [_schedule_dict(r) for r in rows]
 
 
-@router.post("/api/schedules", dependencies=[Depends(require_api_token)], status_code=201)
-async def create_schedule(payload: ScheduleCreate, session: AsyncSession = Depends(get_db)):
+@router.post(
+    "/api/schedules",
+    dependencies=[Depends(require_api_token)],
+    status_code=201,
+)
+async def create_schedule(
+    payload: ScheduleCreate, request: Request, session: AsyncSession = Depends(get_db)
+):
+    from backend.services.access import actor_from_request
+    from backend.runtime.audit import write_audit
+
     row = Schedule(
         id=str(uuid.uuid4()),
         name=payload.name.strip(),
@@ -262,13 +288,27 @@ async def create_schedule(payload: ScheduleCreate, session: AsyncSession = Depen
     )
     session.add(row)
     await session.commit()
+    actor = actor_from_request(request)
+    await write_audit(
+        action="schedule.create",
+        actor=actor.actor,
+        role=actor.role,
+        resource=row.id,
+        detail=row.name,
+    )
     return _schedule_dict(row)
 
 
 @router.patch("/api/schedules/{schedule_id}", dependencies=[Depends(require_api_token)])
 async def update_schedule(
-    schedule_id: str, payload: ScheduleUpdate, session: AsyncSession = Depends(get_db)
+    schedule_id: str,
+    payload: ScheduleUpdate,
+    request: Request,
+    session: AsyncSession = Depends(get_db),
 ):
+    from backend.services.access import actor_from_request
+    from backend.runtime.audit import write_audit
+
     row = await session.get(Schedule, schedule_id)
     if row is None:
         raise HTTPException(status_code=404, detail="定时任务不存在")
@@ -286,16 +326,37 @@ async def update_schedule(
         row.enabled = 1 if payload.enabled else 0
     await session.commit()
     await session.refresh(row)
+    actor = actor_from_request(request)
+    await write_audit(
+        action="schedule.update",
+        actor=actor.actor,
+        role=actor.role,
+        resource=schedule_id,
+        detail=row.name,
+    )
     return _schedule_dict(row)
 
 
 @router.delete("/api/schedules/{schedule_id}", dependencies=[Depends(require_api_token)], status_code=204)
-async def delete_schedule(schedule_id: str, session: AsyncSession = Depends(get_db)):
+async def delete_schedule(
+    schedule_id: str, request: Request, session: AsyncSession = Depends(get_db)
+):
+    from backend.services.access import actor_from_request
+    from backend.runtime.audit import write_audit
+
     row = await session.get(Schedule, schedule_id)
     if row is None:
         raise HTTPException(status_code=404, detail="定时任务不存在")
     await session.delete(row)
     await session.commit()
+    actor = actor_from_request(request)
+    await write_audit(
+        action="schedule.delete",
+        actor=actor.actor,
+        role=actor.role,
+        resource=schedule_id,
+        detail="",
+    )
     return None
 
 
@@ -312,6 +373,7 @@ async def webhook_create_task(payload: WebhookTask, session: AsyncSession = Depe
     settings = get_settings()
     if payload.secret not in settings.api_token_roles:
         raise HTTPException(status_code=401, detail="invalid webhook secret")
+    role = settings.api_token_roles[payload.secret]
     now = datetime.now(timezone.utc)
     task = Task(
         id=str(uuid.uuid4()),
@@ -325,9 +387,10 @@ async def webhook_create_task(payload: WebhookTask, session: AsyncSession = Depe
         max_attempts=settings.task_max_attempts,
         image_urls_json="[]",
         checkpoint_json="{}",
+        created_by=f"token:{payload.secret[:8]}***",
         created_at=now,
         updated_at=now,
     )
     await TaskRepository(session).create(task)
     await session.commit()
-    return {"id": task.id, "status": "pending"}
+    return {"id": task.id, "status": "pending", "role": role}

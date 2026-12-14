@@ -81,6 +81,32 @@ NEW_TASK_EXTRA_COLUMNS: dict[str, dict[str, str]] = {
         "mysql": "TEXT NOT NULL",
         "postgresql": "TEXT NOT NULL DEFAULT '{}'",
     },
+    "created_by": {
+        "sqlite": "VARCHAR(64)",
+        "mysql": "VARCHAR(64) NULL",
+        "postgresql": "VARCHAR(64)",
+    },
+}
+
+NEW_MEMORY_OWNER_COLUMNS: dict[str, dict[str, str]] = {
+    "created_by": {
+        "sqlite": "VARCHAR(64)",
+        "mysql": "VARCHAR(64) NULL",
+        "postgresql": "VARCHAR(64)",
+    },
+}
+
+NEW_APPROVAL_COLUMNS: dict[str, dict[str, str]] = {
+    "approval_chain_json": {
+        "sqlite": "TEXT NOT NULL DEFAULT '[]'",
+        "mysql": "TEXT NOT NULL",
+        "postgresql": "TEXT NOT NULL DEFAULT '[]'",
+    },
+    "approval_step": {
+        "sqlite": "INTEGER NOT NULL DEFAULT 0",
+        "mysql": "INTEGER NOT NULL DEFAULT 0",
+        "postgresql": "INTEGER NOT NULL DEFAULT 0",
+    },
 }
 
 
@@ -118,7 +144,7 @@ async def ensure_schema(engine: AsyncEngine, settings: Settings) -> None:
 
         mem_cols = await _existing_columns(conn, dialect, "task_memories")
         if mem_cols:
-            for column, defs in NEW_MEMORY_COLUMNS.items():
+            for column, defs in {**NEW_MEMORY_COLUMNS, **NEW_MEMORY_OWNER_COLUMNS}.items():
                 if column in mem_cols:
                     continue
                 ddl = defs[dialect]
@@ -132,6 +158,16 @@ async def ensure_schema(engine: AsyncEngine, settings: Settings) -> None:
                     continue
                 ddl = defs[dialect]
                 sql = f"ALTER TABLE tasks ADD COLUMN {column} {ddl}"
+                logger.info("Applying schema upgrade: %s", sql)
+                await conn.execute(text(sql))
+
+        approval_cols = await _existing_columns(conn, dialect, "approvals")
+        if approval_cols:
+            for column, defs in NEW_APPROVAL_COLUMNS.items():
+                if column in approval_cols:
+                    continue
+                ddl = defs[dialect]
+                sql = f"ALTER TABLE approvals ADD COLUMN {column} {ddl}"
                 logger.info("Applying schema upgrade: %s", sql)
                 await conn.execute(text(sql))
 

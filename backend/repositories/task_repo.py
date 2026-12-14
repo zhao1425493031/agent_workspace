@@ -30,14 +30,24 @@ class TaskRepository:
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
-    async def list_all(self) -> list[Task]:
-        result = await self.session.execute(select(Task).order_by(Task.updated_at.desc(), Task.created_at.desc()))
+    async def list_all(self, *, created_by: str | None = None, admin: bool = False) -> list[Task]:
+        stmt = select(Task).order_by(Task.updated_at.desc(), Task.created_at.desc())
+        if not admin:
+            if created_by:
+                stmt = stmt.where(Task.created_by == created_by)
+            else:
+                stmt = stmt.where(Task.id == "__none__")
+        result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
-    async def stats(self) -> dict[str, int]:
-        result = await self.session.execute(
-            select(Task.status, func.count()).group_by(Task.status)
-        )
+    async def stats(self, *, created_by: str | None = None, admin: bool = False) -> dict[str, int]:
+        stmt = select(Task.status, func.count()).group_by(Task.status)
+        if not admin:
+            if created_by:
+                stmt = stmt.where(Task.created_by == created_by)
+            else:
+                stmt = stmt.where(Task.id == "__none__")
+        result = await self.session.execute(stmt)
         counts = {status: total for status, total in result.all()}
         total = sum(counts.values())
         return {

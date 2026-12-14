@@ -20,6 +20,7 @@ class TaskMemory(Base):
     summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
     tags_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     embedding_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    created_by: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

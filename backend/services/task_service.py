@@ -26,6 +26,7 @@ from backend.schemas.task import (
     TaskRead,
     TaskStats,
 )
+from backend.services.access import Actor, assert_can_access_owned, ownership_key
 
 TERMINAL = {"completed", "failed", "cancelled", "timed_out"}
 RETRYABLE = {"failed", "timed_out"}
@@ -58,18 +59,29 @@ class TaskService:
         self.repo = TaskRepository(session)
         self.settings = get_settings()
 
-    async def list_tasks(self) -> TaskListResponse:
-        items = await self.repo.list_all()
-        stats = await self.repo.stats()
+    async def list_tasks(self, actor: Actor | None = None) -> TaskListResponse:
+        admin = bool(actor and actor.is_admin)
+        owner = ownership_key(actor) if actor else None
+        items = await self.repo.list_all(created_by=owner, admin=admin)
+        stats = await self.repo.stats(created_by=owner, admin=admin)
         return TaskListResponse(
             items=[TaskRead.model_validate(item) for item in items],
             stats=TaskStats(**stats),
         )
 
-    async def get_task(self, task_id: str, *, after_seq: int = 0, include_logs: bool = True) -> TaskDetail:
+    async def get_task(
+        self,
+        task_id: str,
+        *,
+        after_seq: int = 0,
+        include_logs: bool = True,
+        actor: Actor | None = None,
+    ) -> TaskDetail:
         task = await self.repo.get(task_id, with_logs=include_logs)
         if task is None:
             raise HTTPException(status_code=404, detail="任务不存在")
+        if actor is not None:
+            assert_can_access_owned(created_by=task.created_by, actor=actor)
         events = (
             await self.session.execute(
                 select(TaskEvent).where(TaskEvent.task_id == task_id, TaskEvent.seq > after_seq).order_by(TaskEvent.seq.asc())
@@ -99,7 +111,7 @@ class TaskService:
             approvals=[ApprovalRead.model_validate(x) for x in approvals],
         )
 
-    async def create_task(self, payload: TaskCreate) -> TaskRead:
+    async def create_task(self, payload: TaskCreate, actor: Actor | None = None) -> TaskRead:
         name = payload.name.strip()
         if not name:
             raise HTTPException(status_code=422, detail="任务名称不能为空")
@@ -113,6 +125,7 @@ class TaskService:
 
         now = _utcnow()
         images = [u for u in (payload.image_urls or []) if isinstance(u, str) and u.strip()][:5]
+        owner = ownership_key(actor) if actor else None
         task = Task(
             id=str(uuid.uuid4()),
             name=name,
@@ -126,6 +139,7 @@ class TaskService:
             max_attempts=self.settings.task_max_attempts,
             image_urls_json=json.dumps(images, ensure_ascii=False),
             checkpoint_json="{}",
+            created_by=owner,
             created_at=now,
             updated_at=now,
         )
@@ -138,10 +152,12 @@ class TaskService:
         await self.session.refresh(task)
         return TaskRead.model_validate(task)
 
-    async def cancel_task(self, task_id: str) -> TaskRead:
+    async def cancel_task(self, task_id: str, actor: Actor | None = None) -> TaskRead:
         task = await self.repo.get(task_id)
         if task is None:
             raise HTTPException(status_code=404, detail="任务不存在")
+        if actor is not None:
+            assert_can_access_owned(created_by=task.created_by, actor=actor)
         if task.status in TERMINAL:
             raise HTTPException(status_code=409, detail=f"任务已结束（{task.status}），无法取消")
         if task.status == "cancelling":
@@ -165,10 +181,12 @@ class TaskService:
         assert refreshed is not None
         return TaskRead.model_validate(refreshed)
 
-    async def retry_task(self, task_id: str) -> TaskRead:
+    async def retry_task(self, task_id: str, actor: Actor | None = None) -> TaskRead:
         task = await self.repo.get(task_id)
         if task is None:
             raise HTTPException(status_code=404, detail="任务不存在")
+        if actor is not None:
+            assert_can_access_owned(created_by=task.created_by, actor=actor)
         if task.status not in RETRYABLE:
             raise HTTPException(status_code=409, detail="仅失败或超时的任务可重试")
         if task.attempt >= task.max_attempts:
@@ -190,11 +208,13 @@ class TaskService:
         assert refreshed is not None
         return TaskRead.model_validate(refreshed)
 
-    async def rerun_task(self, task_id: str) -> TaskRead:
+    async def rerun_task(self, task_id: str, actor: Actor | None = None) -> TaskRead:
         """Clone a past task into a fresh pending run (keeps history intact)."""
         task = await self.repo.get(task_id)
         if task is None:
             raise HTTPException(status_code=404, detail="任务不存在")
+        if actor is not None:
+            assert_can_access_owned(created_by=task.created_by, actor=actor)
         try:
             images = json.loads(task.image_urls_json or "[]")
             if not isinstance(images, list):
@@ -208,12 +228,16 @@ class TaskService:
             execution_mode=task.execution_mode,
             image_urls=[u for u in images if isinstance(u, str)][:5],
         )
-        return await self.create_task(payload)
+        return await self.create_task(payload, actor=actor)
 
-    async def list_events_after(self, task_id: str, after_seq: int = 0) -> list[TaskEventRead]:
+    async def list_events_after(
+        self, task_id: str, after_seq: int = 0, actor: Actor | None = None
+    ) -> list[TaskEventRead]:
         task = await self.repo.get(task_id)
         if task is None:
             raise HTTPException(status_code=404, detail="任务不存在")
+        if actor is not None:
+            assert_can_access_owned(created_by=task.created_by, actor=actor)
         rows = (
             await self.session.execute(
                 select(TaskEvent)
@@ -223,11 +247,40 @@ class TaskService:
         ).scalars().all()
         return [_event_read(x) for x in rows]
 
-    async def get_artifact_file(self, artifact_id: str) -> tuple[Path, Artifact]:
+    async def get_artifact_file(
+        self, artifact_id: str, actor: Actor | None = None
+    ) -> tuple[Path, Artifact]:
         row = await self.session.get(Artifact, artifact_id)
         if row is None:
             raise HTTPException(status_code=404, detail="产物不存在")
+        if actor is not None:
+            task = await self.repo.get(row.task_id)
+            if task is None:
+                raise HTTPException(status_code=404, detail="产物不存在")
+            assert_can_access_owned(created_by=task.created_by, actor=actor)
         path = DATA_DIR / row.relative_path
         if not path.exists():
             raise HTTPException(status_code=404, detail="产物文件缺失")
         return path, row
+
+    async def claim_orphan_tasks(self, *, owner: str) -> int:
+        """Assign created_by for legacy NULL-owner tasks/memories (admin only)."""
+        from backend.models.memory import TaskMemory
+
+        result = await self.session.execute(
+            select(Task).where(Task.created_by.is_(None))
+        )
+        rows = list(result.scalars().all())
+        for row in rows:
+            row.created_by = owner
+        mems = list(
+            (
+                await self.session.execute(
+                    select(TaskMemory).where(TaskMemory.created_by.is_(None))
+                )
+            ).scalars().all()
+        )
+        for mem in mems:
+            mem.created_by = owner
+        await self.session.commit()
+        return len(rows)

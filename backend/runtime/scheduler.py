@@ -108,6 +108,7 @@ class SchedulerLoop:
                     max_attempts=get_settings().task_max_attempts,
                     image_urls_json="[]",
                     checkpoint_json="{}",
+                    created_by="system:scheduler",
                     created_at=now,
                     updated_at=now,
                 )
@@ -115,3 +116,16 @@ class SchedulerLoop:
                 row.last_run_at = now
                 row.next_run_at = now + timedelta(minutes=1)
                 logger.info("Scheduler enqueued task %s from %s", task.id, row.name)
+            await _purge_old_audit(session, now)
+
+
+async def _purge_old_audit(session, now: datetime) -> None:
+    from sqlalchemy import delete
+
+    from backend.models.audit import AuditLog
+
+    days = int(get_settings().audit_retention_days or 0)
+    if days <= 0:
+        return
+    cutoff = now - timedelta(days=days)
+    await session.execute(delete(AuditLog).where(AuditLog.created_at < cutoff))

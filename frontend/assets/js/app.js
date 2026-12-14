@@ -209,13 +209,22 @@ function cronLabel(cron) {
   return map[cron] || cron;
 }
 
+function closeTopMore() {
+  const more = $("top-more");
+  if (!more) return;
+  more.classList.remove("open");
+  $("top-more-toggle")?.setAttribute("aria-expanded", "false");
+}
+
 function switchView(view) {
   document.body.dataset.view = view;
+  document.body.classList.toggle("chat-mode", view === "run");
   document.body.classList.remove("sidebar-open");
   updateSidebarAccessibility();
-  document.querySelectorAll(".rail-btn").forEach((btn) => {
+  document.querySelectorAll(".top-nav-btn, .rail-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.view === view);
   });
+  closeTopMore();
   ["dashboard", "run", "approvals", "memory", "evals", "ops", "capabilities", "settings"].forEach((name) => {
     const el = $("view-" + name);
     if (el) el.classList.toggle("hidden", name !== view);
@@ -303,8 +312,10 @@ function showWelcome() {
   closeStream();
   $("welcome-panel").classList.remove("hidden");
   $("session-panel").classList.add("hidden");
+  document.querySelector(".workspace-col")?.classList.add("welcome-mode");
+  $("welcome-panel").scrollTop = 0;
   $("active-title").textContent = "新的对话";
-  $("active-meta").textContent = "WORKSPACE / 与想法一起前进";
+  $("active-meta").textContent = "在下方输入框开始，或点一个模板";
   $("view-run").classList.remove("files-open");
   updateActionButtons("idle");
   WorkspaceChat.state("");
@@ -318,6 +329,7 @@ function showWelcome() {
 function showSession() {
   $("welcome-panel").classList.add("hidden");
   $("session-panel").classList.remove("hidden");
+  document.querySelector(".workspace-col")?.classList.remove("welcome-mode");
 }
 
 function fillAgentSelect() {
@@ -344,10 +356,17 @@ function renderTemplates() {
   $("template-grid").querySelectorAll("[data-template]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const t = TEMPLATES[Number(btn.dataset.template)];
-      $("goal-name").value = t.name;
-      $("goal-desc").value = t.detail;
-      $("chat-input").value = t.name + "\n" + t.detail;
-      $("chat-input").focus();
+      if ($("goal-name")) $("goal-name").value = t.name;
+      if ($("goal-desc")) $("goal-desc").value = t.detail;
+      const input = $("chat-input");
+      if (!input) return;
+      input.value = t.name + (t.detail ? "\n" + t.detail : "");
+      input.style.height = "auto";
+      input.style.height = Math.min(120, input.scrollHeight) + "px";
+      saveConversationDraft();
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+      document.querySelector(".composer-zone")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
     });
   });
 }
@@ -807,7 +826,7 @@ function renderTaskRail() {
   if (taskRailKey === key) return;
   taskRailKey = key;
   if (!tasks.length) {
-    $("task-rail").innerHTML = '<div class="empty">还没有工作记录<br>从中间发起第一项即可</div>';
+    $("task-rail").innerHTML = '<div class="empty">还没有对话<br>点上方「新的对话」开始</div>';
     return;
   }
   $("task-rail").innerHTML = tasks.filter(t => !query || t.name.toLowerCase().includes(query)).map((task) => `
@@ -1406,8 +1425,26 @@ $("retry-btn").addEventListener("click", async () => {
   }
 });
 
-document.querySelectorAll(".rail-btn").forEach((btn) => {
-  btn.addEventListener("click", () => switchView(btn.dataset.view));
+document.querySelectorAll(".top-nav-btn, .rail-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    if (!btn.dataset.view) return;
+    switchView(btn.dataset.view);
+  });
+});
+
+$("top-more-toggle")?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  const more = $("top-more");
+  if (!more) return;
+  const open = !more.classList.contains("open");
+  more.classList.toggle("open", open);
+  $("top-more-toggle")?.setAttribute("aria-expanded", String(open));
+});
+document.addEventListener("click", (event) => {
+  if (!event.target.closest("#top-more")) closeTopMore();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeTopMore();
 });
 
 $("refresh-ops")?.addEventListener("click", () => loadOps().catch(console.error));
@@ -1686,12 +1723,15 @@ async function loadUsers() {
 async function refreshMe() {
   try {
     currentUser = await api("/api/auth/me");
-    $("current-user").textContent = `${currentUser.username} · ${currentUser.role}`;
+    const label = `${currentUser.username} · ${currentUser.role}`;
+    $("current-user").textContent = label;
+    if ($("topbar-user-label")) $("topbar-user-label").textContent = label;
     $("logout-btn").hidden = currentUser.auth_type !== "session";
     $("connection-state").textContent = "服务在线";
   } catch {
     currentUser = null;
     $("current-user").textContent = "未登录";
+    if ($("topbar-user-label")) $("topbar-user-label").textContent = "未登录";
     $("logout-btn").hidden = true;
   }
 }
@@ -1753,8 +1793,11 @@ $("logout-btn")?.addEventListener("click", async () => {
   currentUser = null;
   showLogin(true);
   $("current-user").textContent = "未登录";
+  if ($("topbar-user-label")) $("topbar-user-label").textContent = "未登录";
   $("logout-btn").hidden = true;
 });
+
+$("topbar-settings")?.addEventListener("click", () => switchView("settings"));
 
 $("refresh-approvals")?.addEventListener("click", () => loadApprovals().catch(console.error));
 $("refresh-memory")?.addEventListener("click", () => loadMemory().catch(console.error));
@@ -1978,8 +2021,12 @@ $("chat-composer").addEventListener("submit", async event => {
       const title = content.split("\n")[0].slice(0, 70);
       const task = await api("/api/tasks", {method:"POST", body:JSON.stringify({name:title,
         description: content === title ? "" : content, execution_mode:$("chat-mode").value,
-        agent:$("goal-agent").value})});
+        agent:$("goal-agent").value,
+        image_urls: pendingImageUrls.slice(0, 5)})});
       openedId = task.id;
+      pendingImageUrls = [];
+      if ($("chat-images-label")) $("chat-images-label").textContent = "";
+      if ($("chat-images")) $("chat-images").value = "";
     } else {
       await api(`/api/tasks/${encodeURIComponent(taskId)}/messages`, {
         method: "POST", body: JSON.stringify({content,execution_mode:$("chat-mode").value})
@@ -2008,8 +2055,38 @@ $("close-files").addEventListener("click", () => {
   $("toggle-files").setAttribute("aria-expanded", "false");
 });
 
+let pendingImageUrls = [];
+$("chat-images")?.addEventListener("change", async () => {
+  const files = Array.from($("chat-images").files || []).slice(0, 5);
+  if (!files.length) return;
+  const fd = new FormData();
+  files.forEach((f) => fd.append("files", f));
+  try {
+    const token = getApiToken();
+    const resp = await fetch("/api/uploads/images", {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: fd
+    });
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(body.detail || "图片上传失败");
+    pendingImageUrls = body.urls || [];
+    if ($("chat-images-label")) {
+      $("chat-images-label").textContent = pendingImageUrls.length
+        ? `已选 ${pendingImageUrls.length} 张图`
+        : "";
+    }
+  } catch (e) {
+    alert(e.message);
+  }
+});
+
 (async function boot() {
   try {
+    if (window.AWAuth) {
+      window.AWAuth.consumeOidcHash();
+      window.AWAuth.refreshOidcButton().catch(() => {});
+    }
     if (!getApiToken()) {
       showLogin(true);
       $("connection-state").textContent = "请先登录";
@@ -2030,6 +2107,10 @@ $("close-files").addEventListener("click", () => {
     await loadCatalog();
     await loadTasks();
     switchView("run");
+    if (!$("welcome-panel").classList.contains("hidden")) {
+      document.querySelector(".workspace-col")?.classList.add("welcome-mode");
+    }
+    renderTemplates();
     setInterval(() => {
       loadTasks().catch(() => {});
       const dash = $("view-dashboard");

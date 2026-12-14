@@ -10,6 +10,7 @@ from sqlalchemy import select
 from backend.core.config import get_settings
 from backend.db.session import session_scope
 from backend.models.memory import TaskMemory
+from backend.models.task import Task
 from backend.runtime.delivery import list_artifact_names
 from backend.runtime.embeddings import cosine, embed_text
 
@@ -30,6 +31,8 @@ async def record_from_task(task_id: str, title: str, result_text: str) -> str:
     emb = embed_text(f"{title}\n{summary}")
     mem_id = str(uuid.uuid4())
     async with session_scope() as session:
+        task = await session.get(Task, task_id)
+        created_by = task.created_by if task is not None else None
         session.add(
             TaskMemory(
                 id=mem_id,
@@ -38,13 +41,20 @@ async def record_from_task(task_id: str, title: str, result_text: str) -> str:
                 summary=summary,
                 tags_json=json.dumps(tags, ensure_ascii=False),
                 embedding_json=json.dumps(emb),
+                created_by=created_by,
                 created_at=datetime.now(timezone.utc),
             )
         )
     return mem_id
 
 
-async def search(query: str, *, limit: int | None = None) -> list[dict]:
+async def search(
+    query: str,
+    *,
+    limit: int | None = None,
+    created_by: str | None = None,
+    admin: bool = False,
+) -> list[dict]:
     settings = get_settings()
     lim = limit if limit is not None else settings.memory_inject_limit
     lim = max(0, min(int(lim), 20))
@@ -53,13 +63,13 @@ async def search(query: str, *, limit: int | None = None) -> list[dict]:
     q_emb = embed_text(query or "")
     tokens = [t for t in re.split(r"[\s,，。；;]+", (query or "").strip()) if len(t) >= 2][:8]
     async with session_scope() as session:
-        rows = list(
-            (
-                await session.execute(
-                    select(TaskMemory).order_by(TaskMemory.created_at.desc()).limit(200)
-                )
-            ).scalars().all()
-        )
+        stmt = select(TaskMemory).order_by(TaskMemory.created_at.desc()).limit(200)
+        if not admin:
+            if created_by:
+                stmt = stmt.where(TaskMemory.created_by == created_by)
+            else:
+                stmt = stmt.where(TaskMemory.id == "__none__")
+        rows = list((await session.execute(stmt)).scalars().all())
         scored: list[tuple[float, TaskMemory]] = []
         for row in rows:
             try:
@@ -83,6 +93,7 @@ async def search(query: str, *, limit: int | None = None) -> list[dict]:
                 "title": r.title,
                 "summary": r.summary[:2000],
                 "created_at": r.created_at.isoformat() if r.created_at else "",
+                "created_by": r.created_by,
                 "score": next((s for s, x in scored if x.id == r.id), 0.0),
             }
             for r in chosen

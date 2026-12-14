@@ -252,7 +252,11 @@ async def test_sse_reconnect_resumes_after_cursor(runtime):
         for seq in range(1, 4):
             session.add(TaskEvent(task_id="t", seq=seq, event_type="status", title=f"event{seq}", content="", payload_json="{}"))
         await session.commit()
-    request = SimpleNamespace(headers={"last-event-id":"2"}, is_disconnected=AsyncMock(return_value=False))
+    request = SimpleNamespace(
+        headers={"last-event-id": "2"},
+        is_disconnected=AsyncMock(return_value=False),
+        state=SimpleNamespace(api_role="admin", api_actor="admin", auth_type="session", user_id="admin"),
+    )
     response = await stream_events("t", request)
     body = "".join([chunk async for chunk in response.body_iterator])
     assert "id: 3\n" in body and "id: 1\n" not in body and "id: 2\n" not in body
@@ -373,7 +377,10 @@ async def test_zip_missing_files_is_an_error_not_partial_success(runtime):
 async def test_zip_download_response_is_attachment(runtime):
     from backend.api.tasks import download_archive
     await artifacts.save_artifact("t", "note.txt", "ready")
-    response = await download_archive("t")
+    request = SimpleNamespace(state=SimpleNamespace(api_role="admin", api_actor="admin", auth_type="session", user_id="admin"))
+    factory, _ = runtime
+    async with factory() as session:
+        response = await download_archive("t", request, session)
     body = b"".join([chunk async for chunk in response.body_iterator])
     assert body.startswith(b"PK")
     assert response.headers["content-type"] == "application/zip"

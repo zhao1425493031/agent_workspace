@@ -4,7 +4,7 @@ import json
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +14,7 @@ from backend.api.deps_auth import require_api_token
 from backend.models.memory import TaskMemory
 from backend.runtime.embeddings import embed_text
 from backend.runtime.memory import search as memory_search
+from backend.services.access import actor_from_request, assert_can_access_owned, ownership_key
 
 router = APIRouter(tags=["memory"], dependencies=[Depends(require_api_token)])
 
@@ -27,17 +28,27 @@ class MemoryCreate(BaseModel):
 
 @router.get("/api/memory")
 async def list_memory(
+    request: Request,
     q: str = Query(default=""),
     limit: int = Query(default=50, ge=1, le=200),
     session: AsyncSession = Depends(get_db),
 ):
+    actor = actor_from_request(request)
+    owner = ownership_key(actor)
     if q.strip():
-        return await memory_search(q.strip(), limit=min(limit, 50))
-    rows = (
-        await session.execute(
-            select(TaskMemory).order_by(TaskMemory.created_at.desc()).limit(limit)
+        return await memory_search(
+            q.strip(),
+            limit=min(limit, 50),
+            created_by=owner,
+            admin=actor.is_admin,
         )
-    ).scalars().all()
+    stmt = select(TaskMemory).order_by(TaskMemory.created_at.desc()).limit(limit)
+    if not actor.is_admin:
+        if owner:
+            stmt = stmt.where(TaskMemory.created_by == owner)
+        else:
+            stmt = stmt.where(TaskMemory.id == "__none__")
+    rows = (await session.execute(stmt)).scalars().all()
     return [
         {
             "id": r.id,
@@ -45,6 +56,7 @@ async def list_memory(
             "title": r.title,
             "summary": r.summary[:2000],
             "tags": json.loads(r.tags_json or "[]"),
+            "created_by": r.created_by,
             "created_at": r.created_at.isoformat() if r.created_at else "",
             "score": None,
         }
@@ -53,9 +65,12 @@ async def list_memory(
 
 
 @router.post("/api/memory", status_code=201)
-async def create_memory(payload: MemoryCreate, session: AsyncSession = Depends(get_db)):
+async def create_memory(
+    payload: MemoryCreate, request: Request, session: AsyncSession = Depends(get_db)
+):
+    actor = actor_from_request(request)
+    owner = ownership_key(actor)
     mem_id = str(uuid.uuid4())
-    # Manual entries still need a task_id FK — use a sentinel placeholder task if missing.
     task_id = (payload.task_id or "").strip()
     if not task_id:
         from backend.models.task import Task
@@ -76,6 +91,7 @@ async def create_memory(payload: MemoryCreate, session: AsyncSession = Depends(g
                 max_attempts=1,
                 image_urls_json="[]",
                 checkpoint_json="{}",
+                created_by=owner,
                 created_at=now,
                 updated_at=now,
                 finished_at=now,
@@ -89,6 +105,7 @@ async def create_memory(payload: MemoryCreate, session: AsyncSession = Depends(g
         summary=payload.summary.strip(),
         tags_json=json.dumps(payload.tags or [], ensure_ascii=False),
         embedding_json=json.dumps(emb),
+        created_by=owner,
         created_at=datetime.now(timezone.utc),
     )
     session.add(row)
@@ -97,10 +114,13 @@ async def create_memory(payload: MemoryCreate, session: AsyncSession = Depends(g
 
 
 @router.delete("/api/memory/{memory_id}", status_code=204)
-async def delete_memory(memory_id: str, session: AsyncSession = Depends(get_db)):
+async def delete_memory(
+    memory_id: str, request: Request, session: AsyncSession = Depends(get_db)
+):
     row = await session.get(TaskMemory, memory_id)
     if row is None:
         raise HTTPException(status_code=404, detail="记忆不存在")
+    assert_can_access_owned(created_by=row.created_by, actor=actor_from_request(request))
     await session.delete(row)
     await session.commit()
     return None
