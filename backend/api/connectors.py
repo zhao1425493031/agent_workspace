@@ -94,6 +94,11 @@ class HostTestPayload(BaseModel):
     secret: str = ""
 
 
+class ProbeAllPayload(BaseModel):
+    host_ids: list[str] | None = None
+    concurrency: int = Field(default=4, ge=1, le=10)
+
+
 # Static paths MUST be registered before /{id} routes (otherwise 405 Method Not Allowed).
 @router.post("/api/connector-tests/datasource", dependencies=[Depends(require_api_token)])
 @router.post("/api/data-sources/test-connection", dependencies=[Depends(require_api_token)])
@@ -147,6 +152,19 @@ async def test_data_source_connection(
         remote_port=remote_port,
     )
     return {"ok": ok, "detail": detail}
+
+
+@router.post("/api/connector-tests/hosts-probe-all", dependencies=[Depends(require_api_token)])
+async def probe_all_hosts_safe(payload: ProbeAllPayload | None = None):
+    """Batch probe — static path to avoid colliding with /api/hosts/{host_id}."""
+    from backend.runtime.tools.host_tools import probe_hosts_batch
+
+    body = payload or ProbeAllPayload()
+    return await probe_hosts_batch(
+        host_ids=body.host_ids,
+        concurrency=body.concurrency,
+        only_enabled=True,
+    )
 
 
 @router.post("/api/connector-tests/host", dependencies=[Depends(require_api_token)])
@@ -322,13 +340,23 @@ async def test_data_source(source_id: str, session: AsyncSession = Depends(get_d
 
 @router.get("/api/hosts", dependencies=[Depends(require_api_token)])
 async def list_hosts(session: AsyncSession = Depends(get_db)):
+    from backend.runtime.tools.host_tools import host_fleet_stats
+
     rows = (
         await session.execute(select(HostTarget).order_by(HostTarget.created_at.desc()))
     ).scalars().all()
+    items = [host_dict(r) for r in rows]
     return {
-        "items": [host_dict(r) for r in rows],
+        "items": items,
+        "stats": host_fleet_stats(items),
         "allowed_checks": list(ALLOWED_HOST_CHECKS.keys()),
     }
+
+
+@router.post("/api/hosts/probe-all", dependencies=[Depends(require_api_token)])
+async def probe_all_hosts(payload: ProbeAllPayload | None = None):
+    # Alias kept for compatibility; prefer /api/connector-tests/hosts-probe-all
+    return await probe_all_hosts_safe(payload)
 
 
 @router.post("/api/hosts", dependencies=[Depends(require_api_token)], status_code=201)

@@ -7,9 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/assets/css/app.css?v=3.3.3">
-  <link rel="stylesheet" href="/assets/css/workspace.css?v=3.3.3">
-  <link rel="stylesheet" href="/assets/css/timeline.css?v=3.3.3">
+  <link rel="stylesheet" href="/assets/css/app.css?v=3.3.7">
+  <link rel="stylesheet" href="/assets/css/workspace.css?v=3.3.7">
+  <link rel="stylesheet" href="/assets/css/timeline.css?v=3.3.7">
 </head>
 <body>
   <div id="login-layer" class="login-layer hidden" inert>
@@ -351,11 +351,22 @@
           <div class="col-head">
             <div>
               <h3>SSH 主机</h3>
-              <p class="hint">仅可执行预置巡检项，不能任意 shell。密钥优先。</p>
+              <p class="hint">预置巡检 · 支持全部并行巡检 · 结果结构化展示</p>
             </div>
-            <button class="primary" id="new-host-btn" type="button">添加主机</button>
+            <div class="head-actions">
+              <label class="check host-auto-check" title="打开主机页后每 10 分钟自动全部巡检">
+                <input id="hosts-auto-probe" type="checkbox"> 自动巡检
+              </label>
+              <button class="ghost" id="probe-all-hosts-btn" type="button">全部巡检</button>
+              <button class="primary" id="new-host-btn" type="button">添加主机</button>
+            </div>
           </div>
-          <div id="hosts-list" class="manage-list"></div>
+          <div id="hosts-fleet-stats" class="host-fleet-stats"></div>
+          <div id="hosts-probe-progress" class="host-probe-progress hidden">
+            <div class="bar"><span id="hosts-probe-bar"></span></div>
+            <small id="hosts-probe-label">巡检中…</small>
+          </div>
+          <div id="hosts-list" class="manage-list host-table-body"></div>
         </div>
 
         <div id="ops-ai" class="ops-pane hidden">
@@ -661,6 +672,20 @@
     </form>
   </dialog>
 
+  <aside id="host-probe-drawer" class="host-drawer" hidden>
+    <div class="host-drawer-panel">
+      <div class="col-head">
+        <div>
+          <p class="eyebrow" id="host-drawer-meta">巡检详情</p>
+          <h2 id="host-drawer-title">主机</h2>
+        </div>
+        <button class="ghost" id="host-drawer-close" type="button">关闭</button>
+      </div>
+      <div id="host-drawer-summary" class="host-drawer-summary"></div>
+      <div id="host-drawer-checks" class="host-drawer-checks"></div>
+    </div>
+  </aside>
+
   <dialog id="schedule-from-task-dialog">
     <form method="dialog" id="schedule-from-task-form">
       <div class="dialog-head"><h2>设为定时任务</h2><button class="close" value="cancel" type="button" data-dialog-cancel>×</button></div>
@@ -686,6 +711,6 @@
   <script src="/assets/js/modules/auth.js?v=3.3.2"></script>
   <script src="/assets/js/modules/paged-list.js?v=3.3.2"></script>
   <script src="/assets/js/modules/settings-view.js?v=3.3.2"></script>
-  <script src="/assets/js/app.js?v=3.3.3"></script>
+  <script src="/assets/js/app.js?v=3.3.7"></script>
 </body>
 </html>

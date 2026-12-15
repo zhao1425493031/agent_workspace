@@ -1342,17 +1342,26 @@ async function loadSettingsInfo() {
 }
 
 async function loadDashboard() {
-  const data = await api("/api/dashboard");
+  const [data, hostsData] = await Promise.all([
+    api("/api/dashboard"),
+    api("/api/hosts").catch(() => ({ stats: null })),
+  ]);
   const thr = getThresholds();
   const q = data.queue || {};
   const h = data.health || {};
   const u = data.usage || {};
+  const hs = hostsData.stats || {};
 
   const alerts = [];
   if (!h.db_ok) alerts.push({ tone: "error", text: "数据库异常，服务处于降级状态。" });
   if (!h.has_model) alerts.push({ tone: "warn", text: "尚未配置模型，真实任务可能失败。" });
   if (h.executor_mode === "demo") alerts.push({ tone: "warn", text: "当前为演示模式，不会真实调用模型。" });
   if (!h.scheduler_enabled) alerts.push({ tone: "warn", text: "定时调度已关闭。" });
+  if ((hs.error || 0) > 0) {
+    alerts.push({ tone: "error", text: `有 ${hs.error} 台主机巡检异常。`, action: "hosts" });
+  } else if ((hs.warn || 0) > 0) {
+    alerts.push({ tone: "warn", text: `有 ${hs.warn} 台主机处于告警。`, action: "hosts" });
+  }
   if (q.success_rate != null && q.success_rate < (100 - thr.fail_rate_warn) && q.total >= 5) {
     alerts.push({ tone: "warn", text: `成功率偏低（${q.success_rate}%），请检查失败任务。` });
   }
@@ -1369,18 +1378,24 @@ async function loadDashboard() {
   if (!alerts.length) alerts.push({ tone: "ok", text: "系统运行正常。" });
 
   $("dash-alerts").innerHTML = alerts.map((a) =>
-    `<div class="dash-alert ${a.tone}" ${a.action === "approvals" ? 'data-goto-approvals style="cursor:pointer"' : ""}>${escapeHtml(a.text)}${a.action === "approvals" ? " → 去处理" : ""}</div>`
+    `<div class="dash-alert ${a.tone}" ${(a.action === "approvals" || a.action === "hosts") ? `data-goto-${a.action} style="cursor:pointer"` : ""}>${escapeHtml(a.text)}${a.action === "approvals" ? " → 去处理" : (a.action === "hosts" ? " → 看主机" : "")}</div>`
   ).join("");
 
   $("dash-kpis").innerHTML = `
     <div class="kpi-card"><span>进行中</span><b>${q.running || 0}</b><small>排队 ${q.pending || 0}</small></div>
     <div class="kpi-card"><span>成功率</span><b>${q.success_rate == null ? "—" : q.success_rate + "%"}</b><small>完成 ${q.completed || 0} / 失败 ${q.failed || 0}</small></div>
-    <div class="kpi-card"><span>模型调用</span><b>${u.llm_calls || 0}</b><small>Token ${(u.prompt_tokens || 0) + (u.completion_tokens || 0)}</small></div>
+    <div class="kpi-card"><span>主机健康</span><b>${hs.ok || 0}</b><small>告警 ${hs.warn || 0} · 异常 ${hs.error || 0}</small></div>
     <div class="kpi-card"><span>定时启用</span><b>${(data.schedules || {}).enabled || 0}</b><small>共 ${(data.schedules || {}).total || 0} 条 · 待审批 ${q.pending_approvals || 0}</small></div>`;
   renderResources("dash-resources", data.resources);
 
   $("dash-alerts").querySelectorAll("[data-goto-approvals]").forEach((el) => {
     el.addEventListener("click", () => switchView("approvals"));
+  });
+  $("dash-alerts").querySelectorAll("[data-goto-hosts]").forEach((el) => {
+    el.addEventListener("click", () => {
+      switchView("ops");
+      document.querySelector('.ops-tabs [data-ops="hosts"]')?.click();
+    });
   });
 
   const healthItems = [
@@ -1921,6 +1936,38 @@ $("datasource-form")?.addEventListener("submit", async (event) => {
 });
 
 $("new-host-btn")?.addEventListener("click", () => openHostDialog(null));
+$("probe-all-hosts-btn")?.addEventListener("click", () => probeAllHosts());
+$("host-drawer-close")?.addEventListener("click", () => closeHostProbeDrawer());
+$("host-probe-drawer")?.addEventListener("click", (event) => {
+  if (event.target === $("host-probe-drawer")) closeHostProbeDrawer();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeHostProbeDrawer();
+});
+
+let hostsAutoProbeTimer = null;
+function syncHostsAutoProbe() {
+  const on = !!$("hosts-auto-probe")?.checked;
+  try { localStorage.setItem("aw_hosts_auto_probe", on ? "1" : "0"); } catch { /* ignore */ }
+  if (hostsAutoProbeTimer) {
+    clearInterval(hostsAutoProbeTimer);
+    hostsAutoProbeTimer = null;
+  }
+  if (on) {
+    hostsAutoProbeTimer = setInterval(() => {
+      const ops = $("view-ops");
+      const hostsPane = $("ops-hosts");
+      if (ops && !ops.classList.contains("hidden") && hostsPane && !hostsPane.classList.contains("hidden")) {
+        probeAllHosts().catch(() => {});
+      }
+    }, 10 * 60 * 1000);
+  }
+}
+$("hosts-auto-probe")?.addEventListener("change", () => syncHostsAutoProbe());
+try {
+  if ($("hosts-auto-probe")) $("hosts-auto-probe").checked = localStorage.getItem("aw_hosts_auto_probe") === "1";
+} catch { /* ignore */ }
+syncHostsAutoProbe();
 $("host-test-btn")?.addEventListener("click", async () => {
   const btn = $("host-test-btn");
   const host = ($("host-addr").value || "").trim();
@@ -2237,48 +2284,191 @@ function openHostDialog(row) {
   $("host-dialog").showModal();
 }
 
+function hostLevel(row) {
+  const st = row?.last_status || {};
+  if (!row?.last_checked_at && !st.checked_at) return "unchecked";
+  return st.level || (st.ok ? "ok" : "error");
+}
+
+function hostSummaryOf(row) {
+  const st = row?.last_status || {};
+  return st.summary || {};
+}
+
+function metricBar(pct, level) {
+  if (pct == null || Number.isNaN(Number(pct))) return "";
+  const n = Math.max(0, Math.min(100, Number(pct)));
+  const cls = level === "error" || n >= 95 ? "error" : (level === "warn" || n >= 85 ? "warn" : "");
+  return `<div class="meter ${cls}"><i style="width:${n}%"></i></div>`;
+}
+
+function renderHostFleetStats(stats) {
+  const el = $("hosts-fleet-stats");
+  if (!el) return;
+  const s = stats || { ok: 0, warn: 0, error: 0, unchecked: 0 };
+  el.innerHTML = `
+    <div class="stat ok"><b>${s.ok || 0}</b><span>健康</span></div>
+    <div class="stat warn"><b>${s.warn || 0}</b><span>告警</span></div>
+    <div class="stat error"><b>${s.error || 0}</b><span>异常</span></div>
+    <div class="stat"><b>${s.unchecked || 0}</b><span>未巡检</span></div>`;
+}
+
+function levelLabel(level) {
+  return ({ ok: "正常", warn: "告警", error: "异常", unchecked: "待检" })[level] || level;
+}
+
+function openHostProbeDrawer(payload, fallbackHost) {
+  const drawer = $("host-probe-drawer");
+  if (!drawer) return;
+  const host = payload.host || fallbackHost || {};
+  const summary = payload.summary || {};
+  const level = payload.level || summary.level || (payload.ok ? "ok" : "error");
+  $("host-drawer-title").textContent = host.name || fallbackHost?.name || "主机";
+  $("host-drawer-meta").textContent = `${host.username || fallbackHost?.username || ""}@${host.host || fallbackHost?.host || ""}:${host.port || fallbackHost?.port || 22} · ${level}`;
+  $("host-drawer-summary").innerHTML = `
+    <div class="chip"><em>状态</em><strong>${escapeHtml(summary.headline || (payload.ok ? "正常" : "异常"))}</strong></div>
+    <div class="chip"><em>时间</em><strong>${escapeHtml(formatDateTime(payload.checked_at || fallbackHost?.last_checked_at))}</strong></div>
+    <div class="chip"><em>负载</em><strong>${summary.load1 != null ? escapeHtml(String(summary.load1)) : "—"}</strong></div>
+    <div class="chip"><em>磁盘最高</em><strong>${summary.disk_max_pct != null ? escapeHtml(String(summary.disk_max_pct)) + "%" : "—"}</strong></div>
+    <div class="chip"><em>内存</em><strong>${summary.memory_pct != null ? escapeHtml(String(summary.memory_pct)) + "%" : "—"}</strong></div>
+    <div class="chip"><em>运行</em><strong>${escapeHtml(summary.uptime_human || "—")}</strong></div>`;
+  const checks = payload.checks || {};
+  $("host-drawer-checks").innerHTML = Object.keys(checks).length
+    ? Object.entries(checks).map(([name, item]) => {
+        const lv = item.level || (item.ok ? "ok" : "error");
+        return `<details ${lv !== "ok" ? "open" : ""}>
+          <summary><span class="status-dot ${escapeHtml(lv)}"></span>${escapeHtml(name)} · ${escapeHtml(lv)}</summary>
+          <pre>${escapeHtml(item.output || "")}</pre>
+        </details>`;
+      }).join("")
+    : '<div class="empty">暂无检查明细</div>';
+  drawer.hidden = false;
+}
+
+function closeHostProbeDrawer() {
+  const drawer = $("host-probe-drawer");
+  if (drawer) drawer.hidden = true;
+}
+
+async function probeOneHost(hostId, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api(`/api/hosts/${hostId}/probe`, { method: "POST", body: "{}" });
+    await loadHosts();
+    openHostProbeDrawer(res);
+  } catch (e) {
+    setConnTestStatus("host-test-status", "bad", e.message);
+    alert(e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function probeAllHosts() {
+  const btn = $("probe-all-hosts-btn");
+  const progress = $("hosts-probe-progress");
+  const bar = $("hosts-probe-bar");
+  const label = $("hosts-probe-label");
+  if (btn) btn.disabled = true;
+  if (progress) progress.classList.remove("hidden");
+  if (bar) bar.style.width = "15%";
+  if (label) label.textContent = "正在并行巡检全部启用主机…";
+  try {
+    const res = await api("/api/connector-tests/hosts-probe-all", {
+      method: "POST",
+      body: JSON.stringify({ concurrency: 4 }),
+    });
+    if (bar) bar.style.width = "100%";
+    if (label) {
+      label.textContent = `完成 ${res.total || 0} 台 · 健康 ${res.ok || 0} · 告警 ${res.warn || 0} · 异常 ${res.error || 0}`;
+    }
+    await loadHosts();
+    const firstBad = (res.items || []).find((x) => x.level === "error" || x.level === "warn");
+    if (firstBad) {
+      const full = hostOptionsCache.find((h) => h.id === firstBad.id);
+      if (full?.last_status) openHostProbeDrawer(full.last_status, full);
+    }
+  } catch (e) {
+    const msg = e.message || "批量巡检失败";
+    if (label) label.textContent = msg.includes("Method Not Allowed")
+      ? "接口未加载：请重启后端后再点「全部巡检」"
+      : msg;
+  } finally {
+    if (btn) btn.disabled = false;
+    setTimeout(() => {
+      if (progress && label && !String(label.textContent || "").includes("正在")) {
+        /* keep result visible briefly */
+      }
+    }, 0);
+  }
+}
+
 async function loadHosts() {
   const data = await api("/api/hosts");
   const items = data.items || [];
   hostOptionsCache = items;
+  renderHostFleetStats(data.stats);
   if (!window.AWPagedList || !$("hosts-list")) return;
   window.AWPagedList.set("hosts-list", items, {
-    placeholder: "检索主机…",
-    empty: "暂无主机。添加后可用 Ops Watcher 巡检，或给数据源做 SSH 跳板。",
+    placeholder: "检索主机名称 / IP…",
+    empty: "暂无主机。添加后可全部巡检，或给数据源做 SSH 跳板。",
     filter: (r, q) => `${r.name} ${r.host} ${r.username} ${(r.tags || []).join(" ")}`.toLowerCase().includes(q),
     renderItems: (rows, el) => {
       el.innerHTML = rows.map((r) => {
-        const st = r.last_status || {};
-        const ok = st.ok;
-        const status = r.last_checked_at
-          ? (ok ? "最近巡检正常" : "最近巡检异常")
-          : "尚未巡检";
+        const level = hostLevel(r);
+        const sum = hostSummaryOf(r);
+        const checked = r.last_checked_at ? formatDateTime(r.last_checked_at) : "—";
+        const load = sum.load1 != null ? String(sum.load1) : "—";
+        const disk = sum.disk_max_pct != null ? `${sum.disk_max_pct}%` : "—";
+        const mem = sum.memory_pct != null ? `${sum.memory_pct}%` : "—";
+        const up = sum.uptime_human || "—";
         return `
-        <div class="manage-item">
-          <div>
-            <b>${escapeHtml(r.name)}</b>
-            <small>${escapeHtml(r.username)}@${escapeHtml(r.host)}:${r.port} · ${r.enabled ? "启用" : "停用"}</small>
-            <small>${escapeHtml(status)}${r.last_checked_at ? " · " + escapeHtml(formatDateTime(r.last_checked_at)) : ""}</small>
+        <div class="host-row level-${escapeHtml(level)}">
+          <div class="col-host">
+            <span class="status-dot ${escapeHtml(level)}" title="${escapeHtml(levelLabel(level))}"></span>
+            <div class="host-id">
+              <div class="host-name-line">
+                <b title="${escapeHtml(r.name)}">${escapeHtml(r.name)}</b>
+                ${r.enabled ? "" : '<span class="level-pill off">停用</span>'}
+              </div>
+              <code>${escapeHtml(r.username)}@${escapeHtml(r.host)}:${r.port}</code>
+            </div>
           </div>
-          <div class="manage-actions">
-            <button class="primary" data-probe-host="${escapeHtml(r.id)}">巡检</button>
-            <button class="ghost" data-edit-host="${escapeHtml(r.id)}">编辑</button>
-            <button class="ghost danger" data-del-host="${escapeHtml(r.id)}">删除</button>
+          <div class="col-load"><strong>${escapeHtml(load)}</strong></div>
+          <div class="col-disk">
+            <strong>${escapeHtml(disk)}</strong>
+            ${metricBar(sum.disk_max_pct, level)}
+          </div>
+          <div class="col-mem">
+            <strong>${escapeHtml(mem)}</strong>
+            ${metricBar(sum.memory_pct, level)}
+          </div>
+          <div class="col-up"><span title="${escapeHtml(up)}">${escapeHtml(up)}</span></div>
+          <div class="col-time"><span title="${escapeHtml(checked)}">${escapeHtml(checked)}</span></div>
+          <div class="col-actions">
+            <div class="host-actions">
+              <button class="tiny" data-view-host="${escapeHtml(r.id)}" type="button">详情</button>
+              <button class="tiny primary" data-probe-host="${escapeHtml(r.id)}" type="button">巡检</button>
+              <button class="tiny" data-edit-host="${escapeHtml(r.id)}" type="button">编辑</button>
+              <button class="tiny danger" data-del-host="${escapeHtml(r.id)}" type="button">删除</button>
+            </div>
           </div>
         </div>`;
       }).join("");
     },
     bind: (el) => {
       el.querySelectorAll("[data-probe-host]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          btn.disabled = true;
-          try {
-            const res = await api(`/api/hosts/${btn.dataset.probeHost}/probe`, { method: "POST", body: "{}" });
-            const lines = Object.entries(res.checks || {}).map(([k, v]) => `${k}: ${v.ok ? "OK" : "FAIL"}\n${v.output || ""}`);
-            alert((res.ok ? "巡检完成\n\n" : "巡检有失败\n\n") + lines.join("\n\n"));
-            await loadHosts();
-          } catch (e) { alert(e.message); }
-          finally { btn.disabled = false; }
+        btn.addEventListener("click", () => probeOneHost(btn.dataset.probeHost, btn));
+      });
+      el.querySelectorAll("[data-view-host]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const row = items.find((x) => x.id === btn.dataset.viewHost);
+          if (!row) return;
+          if (row.last_status && Object.keys(row.last_status).length) {
+            openHostProbeDrawer(row.last_status, row);
+          } else {
+            probeOneHost(row.id, btn);
+          }
         });
       });
       el.querySelectorAll("[data-edit-host]").forEach((btn) => {
@@ -2295,6 +2485,26 @@ async function loadHosts() {
       });
     },
   });
+
+  const list = $("hosts-list");
+  const shell = list?.closest(".list-shell");
+  if (shell) {
+    shell.classList.add("host-table-shell");
+    if (!shell.querySelector(".host-table-head")) {
+      const head = document.createElement("div");
+      head.className = "host-table-head";
+      head.setAttribute("aria-hidden", "true");
+      head.innerHTML = `
+        <span class="col-host">主机</span>
+        <span class="col-load">负载</span>
+        <span class="col-disk">磁盘</span>
+        <span class="col-mem">内存</span>
+        <span class="col-up">运行</span>
+        <span class="col-time">上次巡检</span>
+        <span class="col-actions">操作</span>`;
+      shell.insertBefore(head, list);
+    }
+  }
 }
 
 async function loadAiMonitor() {
