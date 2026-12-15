@@ -10,9 +10,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.api.deps import get_db
-from backend.api.deps_auth import require_api_token
+from backend.api.deps_auth import require_api_token, require_roles
 from backend.models.memory import TaskMemory
-from backend.runtime.embeddings import embed_text
+from backend.runtime.embeddings import embed_text_detailed
+from backend.runtime.memory import memory_status, reindex_memories
 from backend.runtime.memory import search as memory_search
 from backend.services.access import actor_from_request, assert_can_access_owned, ownership_key
 
@@ -24,6 +25,53 @@ class MemoryCreate(BaseModel):
     summary: str = Field(min_length=1, max_length=8000)
     task_id: str | None = None
     tags: list[str] = Field(default_factory=list)
+
+
+class MemoryUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    summary: str | None = Field(default=None, min_length=1, max_length=8000)
+    tags: list[str] | None = None
+
+
+class MemoryReindexRequest(BaseModel):
+    memory_ids: list[str] | None = None
+    strict: bool = True
+
+
+def _embed_payload(title: str, summary: str) -> list[float]:
+    from backend.core.config import get_settings
+
+    allow_fallback = not get_settings().embedding_strict_write
+    return embed_text_detailed(
+        f"{title}\n{summary}", allow_fallback=allow_fallback
+    ).embedding
+
+
+def _row_dict(r: TaskMemory, *, score: float | None = None) -> dict:
+    try:
+        tags = json.loads(r.tags_json or "[]")
+    except json.JSONDecodeError:
+        tags = []
+    return {
+        "id": r.id,
+        "task_id": r.task_id,
+        "title": r.title,
+        "summary": r.summary[:2000],
+        "tags": tags if isinstance(tags, list) else [],
+        "created_by": r.created_by,
+        "created_at": r.created_at.isoformat() if r.created_at else "",
+        "score": score,
+    }
+
+
+@router.get("/api/memory/status")
+async def get_memory_status(
+    request: Request, session: AsyncSession = Depends(get_db)
+):
+    actor = actor_from_request(request)
+    return await memory_status(
+        session, created_by=ownership_key(actor), admin=actor.is_admin
+    )
 
 
 @router.get("/api/memory")
@@ -49,19 +97,7 @@ async def list_memory(
         else:
             stmt = stmt.where(TaskMemory.id == "__none__")
     rows = (await session.execute(stmt)).scalars().all()
-    return [
-        {
-            "id": r.id,
-            "task_id": r.task_id,
-            "title": r.title,
-            "summary": r.summary[:2000],
-            "tags": json.loads(r.tags_json or "[]"),
-            "created_by": r.created_by,
-            "created_at": r.created_at.isoformat() if r.created_at else "",
-            "score": None,
-        }
-        for r in rows
-    ]
+    return [_row_dict(r) for r in rows]
 
 
 @router.post("/api/memory", status_code=201)
@@ -97,12 +133,17 @@ async def create_memory(
                 finished_at=now,
             )
         )
-    emb = embed_text(f"{payload.title}\n{payload.summary}")
+    title = payload.title.strip()[:200]
+    summary = payload.summary.strip()
+    try:
+        emb = _embed_payload(title, summary)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"embedding 失败: {exc}") from exc
     row = TaskMemory(
         id=mem_id,
         task_id=task_id,
-        title=payload.title.strip()[:200],
-        summary=payload.summary.strip(),
+        title=title,
+        summary=summary,
         tags_json=json.dumps(payload.tags or [], ensure_ascii=False),
         embedding_json=json.dumps(emb),
         created_by=owner,
@@ -111,6 +152,54 @@ async def create_memory(
     session.add(row)
     await session.commit()
     return {"id": mem_id, "task_id": task_id, "ok": True}
+
+
+@router.patch("/api/memory/{memory_id}")
+async def update_memory(
+    memory_id: str,
+    payload: MemoryUpdate,
+    request: Request,
+    session: AsyncSession = Depends(get_db),
+):
+    row = await session.get(TaskMemory, memory_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="记忆不存在")
+    assert_can_access_owned(created_by=row.created_by, actor=actor_from_request(request))
+    if payload.title is not None:
+        row.title = payload.title.strip()[:200]
+    if payload.summary is not None:
+        row.summary = payload.summary.strip()
+    if payload.tags is not None:
+        row.tags_json = json.dumps(payload.tags, ensure_ascii=False)
+    try:
+        emb = _embed_payload(row.title, row.summary)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"embedding 失败: {exc}") from exc
+    row.embedding_json = json.dumps(emb)
+    await session.commit()
+    return _row_dict(row)
+
+
+@router.post(
+    "/api/memory/reindex",
+    dependencies=[Depends(require_roles("admin", "operator"))],
+)
+async def reindex_memory(
+    payload: MemoryReindexRequest,
+    request: Request,
+    session: AsyncSession = Depends(get_db),
+):
+    actor = actor_from_request(request)
+    result = await reindex_memories(
+        session,
+        created_by=ownership_key(actor),
+        admin=actor.is_admin,
+        memory_ids=payload.memory_ids,
+        strict=payload.strict,
+    )
+    if result["failed"] and result["updated"] == 0:
+        raise HTTPException(status_code=502, detail=result)
+    return result
 
 
 @router.delete("/api/memory/{memory_id}", status_code=204)

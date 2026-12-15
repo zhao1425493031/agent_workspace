@@ -16,10 +16,19 @@ from backend.models.hitl import TaskMessage
 from backend.models.runtime import TaskEvent
 from backend.core.config import Settings
 from backend.runtime import loop_v3, agent_loop, artifacts, memory, events
-from backend.runtime.conversation import route_mode
+from backend.runtime.conversation import compose_initial_user_text, route_mode
 from backend.runtime.context import maybe_compress_messages
 from backend.runtime.hitl import post_user_message
 from backend.services.eval_service import check_result
+
+
+def test_compose_initial_user_text_avoids_title_duplication():
+    title = "WEB开发，做一个IT相关行业的主页"
+    body = "请产出可预览的 HTML 首页"
+    assert compose_initial_user_text(title, body) == f"{title}\n\n{body}"
+    assert compose_initial_user_text(title, f"{title}\n{body}") == f"{title}\n{body}"
+    assert compose_initial_user_text(title, title) == title
+    assert compose_initial_user_text(title, "") == title
 
 
 @pytest_asyncio.fixture

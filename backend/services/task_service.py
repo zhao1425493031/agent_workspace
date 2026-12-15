@@ -26,6 +26,7 @@ from backend.schemas.task import (
     TaskRead,
     TaskStats,
 )
+from backend.runtime.conversation import compose_initial_user_text
 from backend.services.access import Actor, assert_can_access_owned, ownership_key
 
 TERMINAL = {"completed", "failed", "cancelled", "timed_out"}
@@ -159,7 +160,7 @@ class TaskService:
             updated_at=now,
         )
         await self.repo.create(task)
-        user_text = name + ("\n\n" + payload.description.strip() if payload.description.strip() else "")
+        user_text = compose_initial_user_text(name, payload.description)
         self.session.add(TaskMessage(
             id=str(uuid.uuid4()),
             task_id=task.id,

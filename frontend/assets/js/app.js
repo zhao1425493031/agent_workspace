@@ -1638,13 +1638,20 @@ async function loadSettingsInfo() {
     tokenPill.className = `status-pill ${hasToken ? "ok" : "muted"}`;
     tokenPill.textContent = hasToken ? "本机已保存" : "未保存";
   }
+  const emb = settings.embedding_provider || "local";
+  const embLabel = emb === "openai_compatible"
+    ? (settings.embedding_base_url_set ? "远程 embedding" : "远程未配 URL")
+    : "本地 hash";
   $("settings-info").innerHTML = `
     <div class="stat-tile"><span>版本</span><b>${escapeHtml(settings.app_version)}</b></div>
     <div class="stat-tile"><span>环境</span><b>${escapeHtml(settings.app_env)}</b></div>
     <div class="stat-tile"><span>数据存储</span><b>${escapeHtml(settings.db_dialect)}</b></div>
     <div class="stat-tile"><span>处理模式</span><b>${escapeHtml(demo ? "演示" : "自动")}</b></div>
     <div class="stat-tile accent"><span>模型服务</span><b>${settings.has_model ? settings.model_count + " 个可用" : "未配置"}</b></div>
-    <div class="stat-tile"><span>超时</span><b>${settings.task_timeout_sec}s</b></div>`;
+    <div class="stat-tile"><span>超时</span><b>${settings.task_timeout_sec}s</b></div>
+    <div class="stat-tile"><span>记忆注入</span><b>${settings.memory_inject_limit ?? "—"} 条</b></div>
+    <div class="stat-tile"><span>记忆扫描</span><b>${settings.memory_search_scan_limit ?? "—"}</b></div>
+    <div class="stat-tile"><span>Embedding</span><b>${escapeHtml(embLabel)}</b></div>`;
 }
 
 async function loadDashboard() {
@@ -2494,7 +2501,35 @@ async function loadApprovals() {
   await refreshApprovalBadge();
 }
 
+async function loadMemoryStatus() {
+  const box = $("memory-status");
+  const hint = $("memory-status-hint");
+  if (!box) return;
+  try {
+    const st = await api("/api/memory/status");
+    const emb = st.embedding || {};
+    const ok = !!emb.ok;
+    box.innerHTML = `
+      <div class="stat-tile"><span>条目</span><b>${st.total ?? 0}</b></div>
+      <div class="stat-tile"><span>注入条数</span><b>${st.memory_inject_limit ?? "—"}</b></div>
+      <div class="stat-tile"><span>扫描上限</span><b>${st.memory_search_scan_limit ?? "—"}</b></div>
+      <div class="stat-tile"><span>摘要上限</span><b>${st.memory_summary_max_chars ?? "—"}</b></div>
+      <div class="stat-tile ${ok ? "accent" : ""}"><span>Embedding</span><b>${escapeHtml(emb.configured_provider || "—")}${ok ? " · OK" : " · 降级"}</b></div>
+      <div class="stat-tile"><span>向量维</span><b>${emb.dim || "—"}</b></div>`;
+    if (hint) {
+      const parts = [emb.hint || ""];
+      if (emb.last_fallback && emb.last_error) parts.push(`最近回退：${emb.last_error}`);
+      if (emb.error) parts.push(`探测错误：${emb.error}`);
+      hint.textContent = parts.filter(Boolean).join(" ");
+    }
+  } catch (e) {
+    box.innerHTML = `<div class="stat-tile"><span>状态</span><b>加载失败</b></div>`;
+    if (hint) hint.textContent = e.message || String(e);
+  }
+}
+
 async function loadMemory(q = "") {
+  await loadMemoryStatus();
   const query = q || ($("memory-query")?.value || "").trim();
   const path = query ? `/api/memory?q=${encodeURIComponent(query)}&limit=200` : "/api/memory?limit=200";
   const items = await api(path);
@@ -2503,17 +2538,24 @@ async function loadMemory(q = "") {
     searchable: false,
     empty: "暂无记忆条目",
     renderItems: (rows, el) => {
-      el.innerHTML = rows.map((m) => `
+      el.innerHTML = rows.map((m) => {
+        const tags = Array.isArray(m.tags) && m.tags.length
+          ? `<small>标签：${escapeHtml(m.tags.slice(0, 8).join(", "))}</small>`
+          : "";
+        return `
         <div class="manage-item">
           <div>
             <b>${escapeHtml(m.title || "(无标题)")}</b>
             <small>${escapeHtml((m.summary || "").slice(0, 240))}</small>
+            ${tags}
             <small>${escapeHtml(formatDateTime(m.created_at))}${m.score != null ? ` · sim=${Number(m.score).toFixed(3)}` : ""}</small>
           </div>
           <div class="manage-actions">
+            <button class="ghost" data-edit-mem="${escapeHtml(m.id)}">编辑</button>
             <button class="ghost danger" data-del-mem="${escapeHtml(m.id)}">删除</button>
           </div>
-        </div>`).join("");
+        </div>`;
+      }).join("");
     },
     bind: (el) => {
       el.querySelectorAll("[data-del-mem]").forEach((btn) => {
@@ -2521,6 +2563,31 @@ async function loadMemory(q = "") {
           if (!(await AWNotify.confirm({ danger: true, message: "删除该记忆？" }))) return;
           await api(`/api/memory/${btn.dataset.delMem}`, { method: "DELETE" });
           await loadMemory();
+        });
+      });
+      el.querySelectorAll("[data-edit-mem]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const row = items.find((x) => x.id === btn.dataset.editMem);
+          if (!row) return;
+          const title = window.prompt("标题", row.title || "");
+          if (title == null) return;
+          const summary = window.prompt("摘要", row.summary || "");
+          if (summary == null) return;
+          const tagsRaw = window.prompt(
+            "标签（逗号分隔）",
+            Array.isArray(row.tags) ? row.tags.join(", ") : ""
+          );
+          if (tagsRaw == null) return;
+          const tags = tagsRaw.split(/[,，]/).map((t) => t.trim()).filter(Boolean);
+          try {
+            await api(`/api/memory/${row.id}`, {
+              method: "PATCH",
+              body: JSON.stringify({ title: title.trim(), summary: summary.trim(), tags }),
+            });
+            await loadMemory();
+          } catch (e) {
+            alert(e.message);
+          }
         });
       });
     },
@@ -3504,14 +3571,41 @@ $("logout-btn")?.addEventListener("click", async () => {
 $("refresh-approvals")?.addEventListener("click", () => loadApprovals().catch(console.error));
 $("refresh-memory")?.addEventListener("click", () => loadMemory().catch(console.error));
 $("memory-search-btn")?.addEventListener("click", () => loadMemory().catch(console.error));
+$("memory-probe-btn")?.addEventListener("click", () => loadMemoryStatus().catch(console.error));
+$("memory-reindex-btn")?.addEventListener("click", async () => {
+  if (!(await AWNotify.confirm({
+    message: "按当前 EMBEDDING_* 配置重算全部记忆向量？切换真实 embedding 后建议执行一次。",
+  }))) return;
+  const btn = $("memory-reindex-btn");
+  if (btn) btn.disabled = true;
+  try {
+    const result = await api("/api/memory/reindex", {
+      method: "POST",
+      body: JSON.stringify({ strict: true }),
+    });
+    alert(`重算完成：更新 ${result.updated}/${result.total}` +
+      (result.failed ? `，失败 ${result.failed}` : "") +
+      (result.provider_used ? `（${result.provider_used}）` : ""));
+    await loadMemory();
+  } catch (e) {
+    alert(e.message || String(e));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
 $("memory-add-btn")?.addEventListener("click", async () => {
   const title = $("memory-title").value.trim();
   const summary = $("memory-summary").value.trim();
+  const tags = ($("memory-tags")?.value || "")
+    .split(/[,，]/)
+    .map((t) => t.trim())
+    .filter(Boolean);
   if (!title || !summary) return alert("请填写标题和摘要");
   try {
-    await api("/api/memory", { method: "POST", body: JSON.stringify({ title, summary }) });
+    await api("/api/memory", { method: "POST", body: JSON.stringify({ title, summary, tags }) });
     $("memory-title").value = "";
     $("memory-summary").value = "";
+    if ($("memory-tags")) $("memory-tags").value = "";
     await loadMemory();
   } catch (e) {
     alert(e.message);
@@ -3835,9 +3929,11 @@ $("chat-composer").addEventListener("submit", async event => {
       if (runtimeSettings && runtimeSettings.executor_mode !== "demo" && !runtimeSettings.has_model) {
         switchView("settings"); throw new Error("请先配置可用模型，再开始对话。");
       }
-      const title = sendText.split("\n")[0].slice(0, 70);
+      const lines = sendText.split("\n");
+      const title = lines[0].slice(0, 70);
+      const description = lines.slice(1).join("\n").trim();
       const task = await api("/api/tasks", {method:"POST", body:JSON.stringify({name:title,
-        description: sendText === title ? "" : sendText, execution_mode:$("chat-mode").value,
+        description, execution_mode:$("chat-mode").value,
         agent:$("goal-agent").value,
         image_urls, files})});
       openedId = task.id;

@@ -17,7 +17,12 @@ from backend.integrations.llm import (
 )
 from backend.models.task import Task
 from backend.runtime.context import maybe_compress_messages
-from backend.runtime.conversation import load_conversation, route_mode, save_answer
+from backend.runtime.conversation import (
+    compose_initial_user_text,
+    load_conversation,
+    route_mode,
+    save_answer,
+)
 from backend.runtime.delivery import finalize_delivery, infer_delivery_kind, extract_embedded_files, list_artifact_names
 from backend.runtime.errors import CancelledError
 from backend.runtime.hitl import consume_pending_messages
@@ -52,8 +57,9 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
         raise LLMError("未配置可用模型，请在设置中添加模型")
     from backend.runtime.attachments import content_as_text, prepare_messages_for_llm
 
-    history, requested = await load_conversation(task_id, f"{name}\n{description}") if not child else (
-        [{"role": "user", "content": f"{name}\n{description}"}], "task")
+    initial = compose_initial_user_text(name, description)
+    history, requested = await load_conversation(task_id, initial) if not child else (
+        [{"role": "user", "content": initial}], "task")
     latest = next(
         (content_as_text(m["content"]) for m in reversed(history) if m["role"] == "user"),
         name,

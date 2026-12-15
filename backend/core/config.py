@@ -94,6 +94,10 @@ class Settings(BaseSettings):
     docker_run_hardened: bool = True
     memory_inject_limit: int = 5
     memory_summary_max_chars: int = 2000
+    # How many recent memories to score in-process (personal use; no pgvector needed)
+    memory_search_scan_limit: int = 500
+    # When openai_compatible fails at write time, still store local hash (runtime-safe)
+    embedding_strict_write: bool = False
     llm_stream: bool = True
     context_max_messages: int = 24
     context_summarize_chars: int = 6000

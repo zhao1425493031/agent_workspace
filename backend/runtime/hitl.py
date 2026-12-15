@@ -96,7 +96,9 @@ async def post_user_message(
             # Backfill pre-upgrade turns before clearing the legacy result column.
             first = (await session.execute(select(TaskMessage).where(TaskMessage.task_id == task_id)
                 .order_by(TaskMessage.created_at, TaskMessage.id).limit(1))).scalar_one_or_none()
-            initial = task.name + ("\n\n" + task.description if task.description else "")
+            from backend.runtime.conversation import compose_initial_user_text
+
+            initial = compose_initial_user_text(task.name, task.description)
             if first is None or first.content != initial:
                 session.add(TaskMessage(id=str(uuid.uuid4()), task_id=task_id, role="user",
                     content=initial, attachments_json="[]", consumed=1, created_at=task.created_at))

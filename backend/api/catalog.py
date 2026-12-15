@@ -75,6 +75,13 @@ async def get_settings_api(session: AsyncSession = Depends(get_db)) -> SettingsR
         auto_approve_write_tools=settings.auto_approve_write_tools,
         has_model=model_count > 0,
         model_count=model_count,
+        memory_inject_limit=settings.memory_inject_limit,
+        memory_summary_max_chars=settings.memory_summary_max_chars,
+        memory_search_scan_limit=settings.memory_search_scan_limit,
+        embedding_provider=settings.embedding_provider,
+        embedding_model=settings.embedding_model,
+        embedding_base_url_set=bool((settings.embedding_base_url or "").strip()),
+        embedding_api_key_set=bool((settings.embedding_api_key or "").strip()),
     )
 
 

@@ -228,9 +228,16 @@
     }
     if (data.status === "completed" || messages.some(m => m.role === "assistant" && m.content === partial)) partial = "";
   }
+  function composeInitialUserText(name, description) {
+    const title = String(name || "").trim();
+    const body = String(description || "").trim();
+    if (!body) return title;
+    if (body === title || body.startsWith(title + "\n")) return body;
+    return title + "\n\n" + body;
+  }
   window.WorkspaceChat = {
     markdown, project,
-    reset(next) { resetStream();data = {...next}; events = new Map((next.events || []).map(e => [e.seq, e]));received=new Set(events.keys()); messages = next.messages?.length ? next.messages : [{id:"legacy-user",role:"user",content:next.name + (next.description ? "\n\n"+next.description : ""),created_at:next.created_at}, ...(next.result ? [{id:"legacy-answer",role:"assistant",content:next.result,created_at:next.finished_at || next.updated_at}] : [])]; restorePartial();if(partial){smooth.replace(partial);smooth.flush();streamOpen=!terminal(next.status);}cache=""; render(); },
+    reset(next) { resetStream();data = {...next}; events = new Map((next.events || []).map(e => [e.seq, e]));received=new Set(events.keys()); messages = next.messages?.length ? next.messages : [{id:"legacy-user",role:"user",content:composeInitialUserText(next.name, next.description),created_at:next.created_at}, ...(next.result ? [{id:"legacy-answer",role:"assistant",content:next.result,created_at:next.finished_at || next.updated_at}] : [])]; restorePartial();if(partial){smooth.replace(partial);smooth.flush();streamOpen=!terminal(next.status);}cache=""; render(); },
     update(next) {
       if (["cancelled","failed","timed_out"].includes(next.status)) {resetStream();applyUpdate(next);return;}
       if (streamOpen || streamBlocked || eventQueue.length) {

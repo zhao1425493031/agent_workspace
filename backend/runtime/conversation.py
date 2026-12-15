@@ -10,6 +10,17 @@ from backend.models.hitl import TaskMessage
 from backend.models.task import Task
 
 
+def compose_initial_user_text(name: str, description: str | None) -> str:
+    """Join task title + body without duplicating a title already present in description."""
+    title = (name or "").strip()
+    body = (description or "").strip()
+    if not body:
+        return title
+    if body == title or body.startswith(title + "\n"):
+        return body
+    return title + "\n\n" + body
+
+
 async def load_conversation(task_id: str, fallback: str) -> tuple[list[dict], str]:
     from backend.runtime.attachments import build_user_content, parse_attachments
 
@@ -46,8 +57,8 @@ async def load_conversation(task_id: str, fallback: str) -> tuple[list[dict], st
             else:
                 history.append({"role": r.role, "content": r.content})
         # Existing pre-upgrade conversations have no initial chat message.
-        if task and rows and rows[0].content != task.name + ("\n\n" + task.description if task.description else ""):
-            initial = task.name + ("\n\n" + task.description if task.description else "")
+        initial = compose_initial_user_text(task.name, task.description) if task else ""
+        if task and rows and rows[0].content != initial:
             history.insert(0, {
                 "role": "user",
                 "content": build_user_content(initial, [], extra_image_urls=task_images or None),

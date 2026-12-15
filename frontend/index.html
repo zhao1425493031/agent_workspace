@@ -122,7 +122,18 @@
           <button class="tab" data-memory="sources" type="button">数据源</button>
         </div>
         <div id="memory-notes" class="memory-pane">
-          <p class="hint">任务完成后的经验摘要，供后续对话检索。不是企业文档库。</p>
+          <p class="hint">任务完成后的经验摘要，也可手工沉淀要点供后续检索。个人自用无需 pgvector。</p>
+          <div class="panel" style="margin-bottom:12px">
+            <div class="panel-head-row">
+              <h3>检索质量</h3>
+              <div class="head-actions">
+                <button class="ghost" id="memory-probe-btn" type="button">检测 embedding</button>
+                <button class="ghost" id="memory-reindex-btn" type="button">重算向量</button>
+              </div>
+            </div>
+            <div id="memory-status" class="stat-tiles"></div>
+            <p id="memory-status-hint" class="hint" style="margin-top:8px"></p>
+          </div>
           <div class="panel" style="margin-bottom:12px">
             <div class="composer-row">
               <input id="memory-query" placeholder="搜索记忆…">
@@ -130,9 +141,10 @@
             </div>
           </div>
           <div class="panel" style="margin-bottom:12px">
-            <h3>手工新增</h3>
-            <input id="memory-title" placeholder="标题">
-            <textarea id="memory-summary" rows="3" placeholder="摘要内容" style="margin-top:8px"></textarea>
+            <h3>手工沉淀</h3>
+            <input id="memory-title" placeholder="标题（结论一句话）">
+            <textarea id="memory-summary" rows="3" placeholder="要点摘要：决定、约束、常用命令、坑点…" style="margin-top:8px"></textarea>
+            <input id="memory-tags" placeholder="标签，逗号分隔（可选）" style="margin-top:8px">
             <div class="composer-row" style="margin-top:8px">
               <button class="primary" id="memory-add-btn" type="button">添加</button>
             </div>
@@ -804,6 +816,6 @@
   <script src="/assets/js/modules/paged-list.js?v=3.3.2"></script>
   <script src="/assets/js/modules/settings-view.js?v=3.3.2"></script>
   <script src="/assets/js/modules/ui-notify.js?v=3.3.14"></script>
-  <script src="/assets/js/app.js?v=3.3.16"></script>
+  <script src="/assets/js/app.js?v=3.3.17"></script>
 </body>
 </html>

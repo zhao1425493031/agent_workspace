@@ -131,3 +131,10 @@ class SettingsRead(BaseModel):
     auto_approve_write_tools: bool = False
     has_model: bool = False
     model_count: int = 0
+    memory_inject_limit: int = 5
+    memory_summary_max_chars: int = 2000
+    memory_search_scan_limit: int = 500
+    embedding_provider: str = "local"
+    embedding_model: str = "text-embedding-3-small"
+    embedding_base_url_set: bool = False
+    embedding_api_key_set: bool = False

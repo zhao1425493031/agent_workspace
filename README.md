@@ -53,7 +53,7 @@ python -m backend.workers.media
 | SSH 主机 | `/api/hosts*` · UI「运维监控 → 主机」 |
 | AI 监控 | `GET /api/ai-monitor` |
 | 审批 | `GET /api/tasks/approvals/pending`（工作台角标） |
-| 知识记忆 | `/api/memory` |
+| 知识记忆 | `/api/memory` · `/api/memory/status` · `POST /api/memory/reindex` |
 | 评测 | `python evals/run_eval.py` |
 | 监控 | `GET /api/monitor` · `GET /api/metrics`（需鉴权） |
 | 分享 | `/share.html?token=` |
@@ -67,3 +67,5 @@ node --test tests/frontend.test.cjs
 ```
 
 能力平台说明见 `doc/capability-platform-roadmap.md`。
+
+知识记忆（个人自用）：默认本地 hash embedding 即可；要更好召回时在 `.env` 设 `EMBEDDING_PROVIDER=openai_compatible` 与 `EMBEDDING_BASE_URL` / `EMBEDDING_API_KEY`，然后在「知识与记忆」页点「重算向量」。无需启用 pgvector。

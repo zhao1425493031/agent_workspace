@@ -42,9 +42,16 @@
       + (error ? `<div class="chat-error" role="alert">${esc(error)}</div>` : "");
     if (atBottom) box.scrollTop = box.scrollHeight;
   }
+  function composeInitialUserText(name, description) {
+    const title = String(name || "").trim();
+    const body = String(description || "").trim();
+    if (!body) return title;
+    if (body === title || body.startsWith(title + "\n")) return body;
+    return title + "\n" + body;
+  }
   window.WorkspaceChat = {
     markdown,
-    reset(data) { persisted = data.messages?.length ? data.messages : [{id:"legacy-user", role:"user", content:data.name + (data.description ? "\n" + data.description : "")}, ...(data.result ? [{id:"legacy-answer",role:"assistant",content:data.result}] : [])]; partial = ""; error = data.error_message || ""; cache = ""; render(); },
+    reset(data) { persisted = data.messages?.length ? data.messages : [{id:"legacy-user", role:"user", content:composeInitialUserText(data.name, data.description)}, ...(data.result ? [{id:"legacy-answer",role:"assistant",content:data.result}] : [])]; partial = ""; error = data.error_message || ""; cache = ""; render(); },
     update(data) { if (data.messages?.length) persisted = data.messages; error = data.error_message || ""; if (["completed","cancelled","failed","timed_out"].includes(data.status) || data.result) partial = ""; render(); },
     event(e) { if (e.payload?.child) return; if (e.event_type === "response_start") partial = ""; if (e.event_type === "response_delta") partial += e.content || ""; if (e.event_type === "response_end") partial = e.payload?.has_tools ? "" : (e.content || partial); render(); },
     state(text) { document.getElementById("chat-state").textContent = text; }
