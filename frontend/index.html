@@ -7,9 +7,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/assets/css/app.css?v=3.3.7">
-  <link rel="stylesheet" href="/assets/css/workspace.css?v=3.3.7">
-  <link rel="stylesheet" href="/assets/css/timeline.css?v=3.3.7">
+  <link rel="stylesheet" href="/assets/css/app.css?v=3.3.14">
+  <link rel="stylesheet" href="/assets/css/workspace.css?v=3.3.14">
+  <link rel="stylesheet" href="/assets/css/timeline.css?v=3.3.14">
+  <link rel="stylesheet" href="/assets/css/notify.css?v=3.3.14">
 </head>
 <body>
   <div id="login-layer" class="login-layer hidden" inert>
@@ -139,14 +140,16 @@
           <div id="memory-list" class="manage-list"></div>
         </div>
         <div id="memory-sources" class="memory-pane hidden">
-          <div class="col-head">
+          <div class="col-head ds-pane-head">
             <div>
               <h3>只读数据源</h3>
-              <p class="hint">登记本地库或经 SSH 隧道的远端库。AI 仅可 SELECT 白名单表。</p>
+              <p class="hint">本地库或 SSH 隧道远端库 · AI 仅可 SELECT 白名单表</p>
             </div>
-            <button class="primary" id="new-datasource-btn" type="button">添加数据源</button>
+            <div class="head-actions">
+              <button class="primary" id="new-datasource-btn" type="button">添加数据源</button>
+            </div>
           </div>
-          <div id="datasources-list" class="manage-list"></div>
+          <div id="datasources-list" class="manage-list ds-table-body"></div>
         </div>
       </div>
     </section>
@@ -358,6 +361,9 @@
                 <input id="hosts-auto-probe" type="checkbox"> 自动巡检
               </label>
               <button class="ghost" id="probe-all-hosts-btn" type="button">全部巡检</button>
+              <button class="ghost" id="import-hosts-btn" type="button" title="从 JSON 导入主机">导入</button>
+              <button class="ghost" id="export-hosts-btn" type="button" title="导出主机 JSON；无主机时下载示例">导出</button>
+              <input id="import-hosts-file" type="file" accept="application/json,.json" hidden>
               <button class="primary" id="new-host-btn" type="button">添加主机</button>
             </div>
           </div>
@@ -599,8 +605,18 @@
             <option value="mysql">MySQL</option>
           </select>
         </div>
-        <div class="field span-2"><label for="ds-dsn">连接（SQLite 路径 / 其它 URL；编辑留空不改）</label>
-          <input id="ds-dsn" placeholder="postgresql://user:pass@host:5432/db">
+        <div id="ds-sqlite-fields" class="field span-2">
+          <label for="ds-sqlite-path">SQLite 路径</label>
+          <input id="ds-sqlite-path" placeholder="如 C:\data\app.db 或 /var/lib/app.db">
+        </div>
+        <div id="ds-server-fields" class="field span-2" hidden>
+          <div class="form-grid" style="margin:0">
+            <div class="field"><label for="ds-db-host">主机</label><input id="ds-db-host" placeholder="127.0.0.1 或域名"></div>
+            <div class="field"><label for="ds-db-port">端口</label><input id="ds-db-port" type="number" value="3306"></div>
+            <div class="field"><label for="ds-db-user">用户名</label><input id="ds-db-user" placeholder="root" autocomplete="off"></div>
+            <div class="field"><label for="ds-db-password">密码</label><input id="ds-db-password" type="password" placeholder="编辑留空不改" autocomplete="new-password" data-lpignore="true" data-1p-ignore></div>
+            <div class="field span-2"><label for="ds-db-name">数据库</label><input id="ds-db-name" placeholder="数据库名"></div>
+          </div>
         </div>
         <div class="field span-2"><label for="ds-tables">表白名单（逗号分隔）</label>
           <input id="ds-tables" placeholder="users,orders">
@@ -610,7 +626,7 @@
         </div>
         <div class="field inline-2">
           <div><label for="ds-remote-host">隧道远端</label><input id="ds-remote-host" value="127.0.0.1"></div>
-          <div><label for="ds-remote-port">端口</label><input id="ds-remote-port" type="number" value="5432"></div>
+          <div><label for="ds-remote-port">远端端口</label><input id="ds-remote-port" type="number" value="5432"></div>
         </div>
         <div class="field span-2"><label for="ds-desc">说明</label><input id="ds-desc"></div>
         <div class="field span-2 row-check"><label class="check"><input id="ds-enabled" type="checkbox" checked> 启用</label></div>
@@ -711,6 +727,7 @@
   <script src="/assets/js/modules/auth.js?v=3.3.2"></script>
   <script src="/assets/js/modules/paged-list.js?v=3.3.2"></script>
   <script src="/assets/js/modules/settings-view.js?v=3.3.2"></script>
-  <script src="/assets/js/app.js?v=3.3.7"></script>
+  <script src="/assets/js/modules/ui-notify.js?v=3.3.14"></script>
+  <script src="/assets/js/app.js?v=3.3.14"></script>
 </body>
 </html>

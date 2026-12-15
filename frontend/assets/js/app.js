@@ -902,9 +902,11 @@ function renderTaskRail() {
 async function deleteConversation(taskId) {
   const task = tasks.find((t) => t.id === taskId);
   const label = task?.name || taskId;
-  if (!confirm(`确定删除对话「${label}」？\n相关消息、产物与记录将一并删除，且不可恢复。`)) {
-    return;
-  }
+  if (!(await AWNotify.confirm({
+    danger: true,
+    title: "删除对话",
+    message: `确定删除对话「${label}」？\n相关消息、产物与记录将一并删除，且不可恢复。`,
+  }))) return;
   const menu = $("task-rail")?.querySelector(`details.thread-menu[open]`);
   if (menu) menu.removeAttribute("open");
   closeStream();
@@ -926,9 +928,12 @@ async function clearAllConversations() {
     alert("当前没有可清除的对话。");
     return;
   }
-  if (!confirm(`确定清除全部 ${count} 条对话？\n相关消息、产物与记录将一并删除，且不可恢复。`)) {
-    return;
-  }
+  if (!(await AWNotify.confirm({
+    danger: true,
+    title: "清除全部对话",
+    message: `确定清除全部 ${count} 条对话？\n相关消息、产物与记录将一并删除，且不可恢复。`,
+    confirmLabel: "全部清除",
+  }))) return;
   closeStream();
   await api("/api/tasks/all", { method: "DELETE" });
   for (const task of tasks) {
@@ -1249,7 +1254,7 @@ function renderAgents() {
       });
       el.querySelectorAll("[data-del-agent]").forEach((btn) => {
         btn.addEventListener("click", async () => {
-          if (!confirm("删除该助手？")) return;
+          if (!(await AWNotify.confirm({ danger: true, message: "删除该助手？" }))) return;
           await api(`/api/agents/${btn.dataset.delAgent}`, { method: "DELETE" });
           await loadCatalog();
         });
@@ -1284,7 +1289,7 @@ function renderTools() {
       });
       el.querySelectorAll("[data-del-tool]").forEach((btn) => {
         btn.addEventListener("click", async () => {
-          if (!confirm("删除该工具？")) return;
+          if (!(await AWNotify.confirm({ danger: true, message: "删除该工具？" }))) return;
           await api(`/api/tools/${btn.dataset.delTool}`, { method: "DELETE" });
           await loadCatalog();
         });
@@ -1319,7 +1324,7 @@ function renderModels() {
       });
       el.querySelectorAll("[data-del-model]").forEach((btn) => {
         btn.addEventListener("click", async () => {
-          if (!confirm("删除该模型？")) return;
+          if (!(await AWNotify.confirm({ danger: true, message: "删除该模型？" }))) return;
           await api(`/api/models/${btn.dataset.delModel}`, { method: "DELETE" });
           await loadCatalog();
         });
@@ -1517,7 +1522,7 @@ async function loadOps() {
         });
         el.querySelectorAll("[data-del-sched]").forEach((btn) => {
           btn.addEventListener("click", async () => {
-            if (!confirm("删除该定时任务？")) return;
+            if (!(await AWNotify.confirm({ danger: true, message: "删除该定时任务？" }))) return;
             await api(`/api/schedules/${btn.dataset.delSched}`, { method: "DELETE" });
             await loadOps();
           });
@@ -1878,21 +1883,35 @@ $("agent-form").addEventListener("submit", async (event) => {
 });
 
 $("new-datasource-btn")?.addEventListener("click", () => openDatasourceDialog(null));
+$("ds-kind")?.addEventListener("change", () => syncDatasourceKindFields({ resetPort: true }));
 $("ds-test-btn")?.addEventListener("click", async () => {
   const btn = $("ds-test-btn");
   setConnTestStatus("ds-test-status", "pending", "正在测试连接…");
   if (btn) btn.disabled = true;
   try {
     const tables = ($("ds-tables").value || "").split(",").map((x) => x.trim()).filter(Boolean);
+    const base = datasourcePayloadFromForm({ forTest: true });
+    const hasSavedPassword = $("ds-db-password")?.dataset?.hasPassword === "1";
+    // 新建必须填密码；编辑留空则走后端沿用已保存密码
+    if (base.kind !== "sqlite" && !base.dsn) {
+      const pwd = ($("ds-db-password")?.value || "");
+      if (pwd) {
+        base.dsn = buildDatasourceDsn(base.kind, base.connection, { requirePassword: true });
+      } else if (!base.id || !hasSavedPassword) {
+        throw new Error("请填写密码后再测试");
+      }
+      // else: id + 已保存密码 → 只传 connection，后端 keep_password_if_blank 合并
+    }
     const payload = {
-      id: $("ds-id").value || null,
-      kind: $("ds-kind").value,
-      dsn: $("ds-dsn").value.trim(),
+      id: base.id,
+      kind: base.kind,
+      connection: base.connection,
       table_allowlist: tables,
       ssh_host_id: $("ds-ssh-host").value || null,
       remote_host: $("ds-remote-host").value.trim() || "127.0.0.1",
       remote_port: Number($("ds-remote-port").value || 5432),
     };
+    if (base.dsn) payload.dsn = base.dsn;
     const res = await api("/api/connector-tests/datasource", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -1907,25 +1926,27 @@ $("ds-test-btn")?.addEventListener("click", async () => {
 $("datasource-form")?.addEventListener("submit", async (event) => {
   if (event.submitter?.value === "cancel") return;
   event.preventDefault();
-  const id = $("ds-id").value;
-  const tables = ($("ds-tables").value || "").split(",").map((x) => x.trim()).filter(Boolean);
-  const payload = {
-    name: $("ds-name").value.trim(),
-    kind: $("ds-kind").value,
-    table_allowlist: tables,
-    ssh_host_id: $("ds-ssh-host").value || null,
-    remote_host: $("ds-remote-host").value.trim() || "127.0.0.1",
-    remote_port: Number($("ds-remote-port").value || 5432),
-    description: $("ds-desc").value.trim(),
-    enabled: $("ds-enabled").checked,
-  };
-  const dsn = $("ds-dsn").value.trim();
   try {
-    if (id) {
-      if (dsn) payload.dsn = dsn;
-      await api(`/api/data-sources/${id}`, { method: "PATCH", body: JSON.stringify(payload) });
+    const tables = ($("ds-tables").value || "").split(",").map((x) => x.trim()).filter(Boolean);
+    const base = datasourcePayloadFromForm({ forTest: false });
+    const payload = {
+      name: $("ds-name").value.trim(),
+      kind: base.kind,
+      connection: base.connection,
+      table_allowlist: tables,
+      ssh_host_id: $("ds-ssh-host").value || null,
+      remote_host: $("ds-remote-host").value.trim() || "127.0.0.1",
+      remote_port: Number($("ds-remote-port").value || 5432),
+      description: $("ds-desc").value.trim(),
+      enabled: $("ds-enabled").checked,
+    };
+    if (base.id) {
+      if (base.dsn) payload.dsn = base.dsn;
+      await api(`/api/data-sources/${base.id}`, { method: "PATCH", body: JSON.stringify(payload) });
     } else {
-      payload.dsn = dsn;
+      payload.dsn = base.dsn || buildDatasourceDsn(base.kind, base.connection, {
+        requirePassword: base.kind !== "sqlite",
+      });
       await api("/api/data-sources", { method: "POST", body: JSON.stringify(payload) });
     }
     $("datasource-dialog").close();
@@ -1937,6 +1958,13 @@ $("datasource-form")?.addEventListener("submit", async (event) => {
 
 $("new-host-btn")?.addEventListener("click", () => openHostDialog(null));
 $("probe-all-hosts-btn")?.addEventListener("click", () => probeAllHosts());
+$("export-hosts-btn")?.addEventListener("click", () => exportHostsJson());
+$("import-hosts-btn")?.addEventListener("click", () => $("import-hosts-file")?.click());
+$("import-hosts-file")?.addEventListener("change", (event) => {
+  const file = event.target.files?.[0];
+  event.target.value = "";
+  if (file) importHostsJson(file).catch((e) => alert(e.message || "导入失败"));
+});
 $("host-drawer-close")?.addEventListener("click", () => closeHostProbeDrawer());
 $("host-probe-drawer")?.addEventListener("click", (event) => {
   if (event.target === $("host-probe-drawer")) closeHostProbeDrawer();
@@ -2143,7 +2171,7 @@ async function loadMemory(q = "") {
     bind: (el) => {
       el.querySelectorAll("[data-del-mem]").forEach((btn) => {
         btn.addEventListener("click", async () => {
-          if (!confirm("删除该记忆？")) return;
+          if (!(await AWNotify.confirm({ danger: true, message: "删除该记忆？" }))) return;
           await api(`/api/memory/${btn.dataset.delMem}`, { method: "DELETE" });
           await loadMemory();
         });
@@ -2202,15 +2230,128 @@ function setConnTestStatus(elId, state, text) {
   el.textContent = text || "";
 }
 
+function defaultDbPort(kind) {
+  return kind === "mysql" ? 3306 : 5432;
+}
+
+function syncDatasourceKindFields({ resetPort = false } = {}) {
+  const kind = $("ds-kind")?.value || "sqlite";
+  const isSqlite = kind === "sqlite";
+  const sqliteFields = $("ds-sqlite-fields");
+  const serverFields = $("ds-server-fields");
+  if (sqliteFields) sqliteFields.hidden = !isSqlite;
+  if (serverFields) serverFields.hidden = isSqlite;
+  if (!isSqlite && resetPort && $("ds-db-port")) {
+    $("ds-db-port").value = defaultDbPort(kind);
+  }
+  if (!isSqlite && resetPort && $("ds-remote-port") && !$("ds-id")?.value) {
+    $("ds-remote-port").value = defaultDbPort(kind);
+  }
+}
+
+function readDatasourceConnection() {
+  const kind = $("ds-kind")?.value || "sqlite";
+  if (kind === "sqlite") {
+    return {
+      path: ($("ds-sqlite-path")?.value || "").trim(),
+      host: "",
+      port: null,
+      username: "",
+      password: "",
+      database: "",
+    };
+  }
+  const password = $("ds-db-password")?.value ?? "";
+  return {
+    path: "",
+    host: ($("ds-db-host")?.value || "").trim(),
+    port: Number($("ds-db-port")?.value || defaultDbPort(kind)),
+    username: ($("ds-db-user")?.value || "").trim(),
+    password,
+    database: ($("ds-db-name")?.value || "").trim(),
+  };
+}
+
+/** Build URI for API compatibility; returns "" when password left blank on edit (server keeps old). */
+function buildDatasourceDsn(kind, conn, { requirePassword = false } = {}) {
+  const c = conn || {};
+  if (kind === "sqlite") {
+    const path = String(c.path || "").trim();
+    if (!path) throw new Error("请填写 SQLite 路径");
+    return path;
+  }
+  const host = String(c.host || "").trim();
+  const database = String(c.database || "").trim();
+  const username = String(c.username || "").trim();
+  const password = c.password == null ? "" : String(c.password);
+  if (!host) throw new Error("请填写主机");
+  if (!database) throw new Error("请填写数据库名");
+  if (!username) throw new Error("请填写用户名");
+  if (requirePassword && !password) throw new Error("请填写密码后再测试");
+  if (!password && !requirePassword) return "";
+  const scheme = kind === "mysql" ? "mysql" : "postgresql";
+  const port = Number(c.port || defaultDbPort(kind));
+  const auth = `${encodeURIComponent(username)}:${encodeURIComponent(password)}`;
+  return `${scheme}://${auth}@${host}:${port}/${encodeURIComponent(database).replace(/%2F/gi, "/")}`;
+}
+
+function datasourcePayloadFromForm({ forTest = false } = {}) {
+  const kind = $("ds-kind")?.value || "sqlite";
+  const connection = readDatasourceConnection();
+  const id = ($("ds-id")?.value || "").trim() || null;
+  let dsn = "";
+  try {
+    dsn = buildDatasourceDsn(kind, connection, {
+      requirePassword: forTest && kind !== "sqlite" && !id,
+    });
+  } catch (e) {
+    if (forTest || !id) throw e;
+  }
+  // Edit + blank password: still send connection so server can merge; also try force dsn when password typed
+  if (forTest && kind !== "sqlite" && !dsn) {
+    if (!connection.password) {
+      // Have saved id — server should merge password; still send connection fields
+      dsn = "";
+    } else {
+      dsn = buildDatasourceDsn(kind, connection, { requirePassword: true });
+    }
+  }
+  if (forTest && kind !== "sqlite" && !dsn && !id) {
+    throw new Error("请填写主机、数据库和密码");
+  }
+  if (forTest && kind === "sqlite" && !dsn) {
+    throw new Error("请填写 SQLite 路径");
+  }
+  return { id, kind, connection, dsn };
+}
+
+function fillDatasourceConnectionFields(row) {
+  const conn = row?.connection || {};
+  const kind = row?.kind || $("ds-kind")?.value || "sqlite";
+  if ($("ds-sqlite-path")) $("ds-sqlite-path").value = conn.path || "";
+  if ($("ds-db-host")) $("ds-db-host").value = conn.host || "";
+  if ($("ds-db-port")) $("ds-db-port").value = conn.port || defaultDbPort(kind);
+  if ($("ds-db-user")) $("ds-db-user").value = conn.username || "";
+  if ($("ds-db-name")) $("ds-db-name").value = conn.database || "";
+  const pwd = $("ds-db-password");
+  if (pwd) {
+    pwd.value = "";
+    const saved = !!(row?.id && (conn.has_password || row?.has_dsn));
+    pwd.dataset.hasPassword = saved ? "1" : "0";
+    pwd.placeholder = saved ? "已保存，留空不改" : "密码";
+  }
+}
+
 function openDatasourceDialog(row) {
   $("datasource-dialog-title").textContent = row ? "编辑数据源" : "添加数据源";
   $("ds-id").value = row?.id || "";
   $("ds-name").value = row?.name || "";
-  $("ds-kind").value = row?.kind || "sqlite";
-  $("ds-dsn").value = "";
+  $("ds-kind").value = row?.kind || "mysql";
+  fillDatasourceConnectionFields(row);
+  syncDatasourceKindFields({ resetPort: !row });
   $("ds-tables").value = (row?.table_allowlist || []).join(", ");
   $("ds-remote-host").value = row?.remote_host || "127.0.0.1";
-  $("ds-remote-port").value = row?.remote_port || 5432;
+  $("ds-remote-port").value = row?.remote_port || defaultDbPort(row?.kind || "mysql");
   $("ds-desc").value = row?.description || "";
   $("ds-enabled").checked = row ? !!row.enabled : true;
   setConnTestStatus("ds-test-status", null);
@@ -2219,27 +2360,67 @@ function openDatasourceDialog(row) {
   });
 }
 
+function datasourceEndpointLabel(r) {
+  const c = r?.connection || {};
+  if (r?.kind === "sqlite") return c.path || "—";
+  if (c.host) {
+    const port = c.port ? `:${c.port}` : "";
+    const db = c.database ? `/${c.database}` : "";
+    return `${c.host}${port}${db}`;
+  }
+  return "—";
+}
+
+function datasourceTablesLabel(r) {
+  const tables = r?.table_allowlist || [];
+  if (!tables.length) return { text: "未配置", empty: true };
+  if (tables.length <= 2) return { text: tables.join(", "), empty: false };
+  return { text: `${tables.slice(0, 2).join(", ")} +${tables.length - 2}`, empty: false };
+}
+
 async function loadDataSources() {
   const items = await api("/api/data-sources");
-  if (!window.AWPagedList) return;
+  if (!window.AWPagedList || !$("datasources-list")) return;
   window.AWPagedList.set("datasources-list", items, {
-    placeholder: "检索数据源…",
+    placeholder: "检索名称 / 类型 / 主机…",
     empty: "暂无数据源。添加后可用 Data Analyst 助手只读查询。",
-    filter: (r, q) => `${r.name} ${r.kind} ${r.description || ""}`.toLowerCase().includes(q),
+    filter: (r, q) => {
+      const endpoint = datasourceEndpointLabel(r);
+      const tables = (r.table_allowlist || []).join(" ");
+      return `${r.name} ${r.kind} ${endpoint} ${tables} ${r.description || ""}`.toLowerCase().includes(q);
+    },
     renderItems: (rows, el) => {
-      el.innerHTML = rows.map((r) => `
-        <div class="manage-item">
-          <div>
-            <b>${escapeHtml(r.name)}</b>
-            <small>${escapeHtml(r.kind)} · 表 ${(r.table_allowlist || []).join(", ") || "（未配置白名单）"} · ${r.enabled ? "启用" : "停用"}</small>
-            <small>${escapeHtml(r.description || "")}${r.ssh_host_id ? " · 经 SSH 隧道" : ""}</small>
+      el.innerHTML = rows.map((r) => {
+        const endpoint = datasourceEndpointLabel(r);
+        const tables = datasourceTablesLabel(r);
+        const on = !!r.enabled;
+        const tunnel = r.ssh_host_id ? '<span class="ds-chip tunnel">SSH</span>' : "";
+        return `
+        <div class="ds-row ${on ? "is-on" : "is-off"}">
+          <div class="col-ds-name">
+            <div class="ds-name-line">
+              <b title="${escapeHtml(r.name)}">${escapeHtml(r.name)}</b>
+              ${tunnel}
+            </div>
+            <small>${escapeHtml(r.description || "无说明")}</small>
           </div>
-          <div class="manage-actions">
-            <button class="ghost" data-test-ds="${escapeHtml(r.id)}">测连通</button>
-            <button class="ghost" data-edit-ds="${escapeHtml(r.id)}">编辑</button>
-            <button class="ghost danger" data-del-ds="${escapeHtml(r.id)}">删除</button>
+          <div class="col-ds-kind"><span class="ds-kind">${escapeHtml(r.kind)}</span></div>
+          <div class="col-ds-endpoint"><code title="${escapeHtml(endpoint)}">${escapeHtml(endpoint)}</code></div>
+          <div class="col-ds-tables">
+            <span class="ds-tables ${tables.empty ? "empty" : ""}" title="${escapeHtml((r.table_allowlist || []).join(", ") || "未配置")}">${escapeHtml(tables.text)}</span>
           </div>
-        </div>`).join("");
+          <div class="col-ds-status">
+            <span class="level-pill ${on ? "ok" : "off"}">${on ? "启用" : "停用"}</span>
+          </div>
+          <div class="col-actions">
+            <div class="host-actions">
+              <button class="tiny" data-test-ds="${escapeHtml(r.id)}" type="button">测连通</button>
+              <button class="tiny" data-edit-ds="${escapeHtml(r.id)}" type="button">编辑</button>
+              <button class="tiny danger" data-del-ds="${escapeHtml(r.id)}" type="button">删除</button>
+            </div>
+          </div>
+        </div>`;
+      }).join("");
     },
     bind: (el) => {
       el.querySelectorAll("[data-edit-ds]").forEach((btn) => {
@@ -2250,21 +2431,53 @@ async function loadDataSources() {
       });
       el.querySelectorAll("[data-test-ds]").forEach((btn) => {
         btn.addEventListener("click", async () => {
+          const prev = btn.textContent;
+          btn.disabled = true;
+          btn.textContent = "…";
           try {
             const res = await api(`/api/data-sources/${btn.dataset.testDs}/test`, { method: "POST", body: "{}" });
-            alert((res.ok ? "成功\n" : "失败\n") + (res.detail || ""));
-          } catch (e) { alert(e.message); }
+            await AWNotify.alert({
+              type: res.ok ? "ok" : "error",
+              title: res.ok ? "连接成功" : "连接失败",
+              message: res.detail || (res.ok ? "数据源可用" : "请检查连接配置"),
+              forceModal: true,
+            });
+          } catch (e) {
+            await AWNotify.alert({ type: "error", message: e.message, forceModal: true });
+          } finally {
+            btn.disabled = false;
+            btn.textContent = prev;
+          }
         });
       });
       el.querySelectorAll("[data-del-ds]").forEach((btn) => {
         btn.addEventListener("click", async () => {
-          if (!confirm("删除该数据源？")) return;
+          if (!(await AWNotify.confirm({ danger: true, message: "删除该数据源？" }))) return;
           await api(`/api/data-sources/${btn.dataset.delDs}`, { method: "DELETE" });
           await loadDataSources();
         });
       });
     },
   });
+
+  const list = $("datasources-list");
+  const shell = list?.closest(".list-shell");
+  if (shell) {
+    shell.classList.add("ds-table-shell");
+    if (!shell.querySelector(".ds-table-head")) {
+      const head = document.createElement("div");
+      head.className = "ds-table-head";
+      head.setAttribute("aria-hidden", "true");
+      head.innerHTML = `
+        <span class="col-ds-name">名称</span>
+        <span class="col-ds-kind">类型</span>
+        <span class="col-ds-endpoint">连接</span>
+        <span class="col-ds-tables">白名单</span>
+        <span class="col-ds-status">状态</span>
+        <span class="col-actions">操作</span>`;
+      shell.insertBefore(head, list);
+    }
+  }
 }
 
 function openHostDialog(row) {
@@ -2282,6 +2495,143 @@ function openHostDialog(row) {
   $("host-enabled").checked = row ? !!row.enabled : true;
   setConnTestStatus("host-test-status", null);
   $("host-dialog").showModal();
+}
+
+const HOSTS_EXPORT_KIND = "agent-workspace.hosts";
+const HOSTS_EXPORT_VERSION = 1;
+const HOSTS_EXPORT_SAMPLE = {
+  name: "示例主机",
+  host: "192.168.1.10",
+  port: 22,
+  username: "root",
+  auth_type: "password",
+  secret: "",
+  check_allowlist: ["uptime", "disk", "memory", "load"],
+  tags: ["demo"],
+  description: "示例条目：导入前请填写 secret（密码或私钥 PEM）；导出默认不含密钥",
+  enabled: true,
+};
+
+function hostToExportItem(row) {
+  return {
+    name: String(row?.name || "").trim(),
+    host: String(row?.host || "").trim(),
+    port: Number(row?.port || 22) || 22,
+    username: String(row?.username || "root").trim() || "root",
+    auth_type: row?.auth_type === "password" ? "password" : "key",
+    secret: typeof row?.secret === "string" ? row.secret : "",
+    check_allowlist: Array.isArray(row?.check_allowlist) && row.check_allowlist.length
+      ? row.check_allowlist.map((x) => String(x).trim()).filter(Boolean)
+      : ["uptime", "disk", "memory", "load"],
+    tags: Array.isArray(row?.tags) ? row.tags.map((x) => String(x).trim()).filter(Boolean) : [],
+    description: String(row?.description || ""),
+    enabled: row?.enabled !== false,
+  };
+}
+
+function buildHostsExportPayload(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  const items = list.length
+    ? list.map((r) => hostToExportItem(r))
+    : [structuredClone(HOSTS_EXPORT_SAMPLE)];
+  return {
+    kind: HOSTS_EXPORT_KIND,
+    version: HOSTS_EXPORT_VERSION,
+    exported_at: new Date().toISOString(),
+    items,
+  };
+}
+
+function downloadJsonFile(filename, data) {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function exportHostsJson() {
+  const rows = Array.isArray(hostOptionsCache) ? hostOptionsCache : [];
+  const payload = buildHostsExportPayload(rows);
+  const stamp = new Date().toISOString().slice(0, 10);
+  const name = rows.length ? `hosts-export-${stamp}.json` : `hosts-export-sample-${stamp}.json`;
+  downloadJsonFile(name, payload);
+}
+
+function normalizeHostsImportPayload(raw) {
+  let data = raw;
+  if (typeof raw === "string") {
+    data = JSON.parse(raw);
+  }
+  if (Array.isArray(data)) {
+    return { kind: HOSTS_EXPORT_KIND, version: HOSTS_EXPORT_VERSION, items: data };
+  }
+  if (!data || typeof data !== "object") {
+    throw new Error("JSON 格式无效");
+  }
+  if (data.kind && data.kind !== HOSTS_EXPORT_KIND) {
+    throw new Error(`不支持的 kind：${data.kind}（期望 ${HOSTS_EXPORT_KIND}）`);
+  }
+  const items = data.items;
+  if (!Array.isArray(items) || !items.length) {
+    throw new Error("items 为空或不是数组");
+  }
+  return data;
+}
+
+async function importHostsJson(file) {
+  const text = await file.text();
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error("无法解析 JSON 文件");
+  }
+  const envelope = normalizeHostsImportPayload(parsed);
+  const existing = new Set(
+    (hostOptionsCache || []).map((h) => String(h.name || "").trim().toLowerCase()).filter(Boolean)
+  );
+  let created = 0;
+  let skipped = 0;
+  const failed = [];
+
+  for (const raw of envelope.items) {
+    const item = hostToExportItem(raw);
+    if (!item.name || !item.host) {
+      failed.push(`${item.name || "(无名)"}：缺少 name/host`);
+      continue;
+    }
+    const key = item.name.toLowerCase();
+    if (existing.has(key)) {
+      skipped += 1;
+      continue;
+    }
+    try {
+      await api("/api/hosts", { method: "POST", body: JSON.stringify(item) });
+      existing.add(key);
+      created += 1;
+    } catch (e) {
+      failed.push(`${item.name}：${e.message || "创建失败"}`);
+    }
+  }
+
+  await loadHosts();
+  const lines = [`导入完成：成功 ${created} · 跳过重名 ${skipped} · 失败 ${failed.length}`];
+  if (failed.length) {
+    lines.push("", ...failed.slice(0, 8));
+    if (failed.length > 8) lines.push(`…另有 ${failed.length - 8} 条失败`);
+  }
+  if (!created && skipped && !failed.length) {
+    lines.push("", "全部与现有主机同名，未写入新记录。");
+  }
+  await AWNotify.alert({
+    type: failed.length ? "warn" : "ok",
+    title: "主机导入",
+    message: lines.join("\n"),
+    forceModal: true,
+  });
 }
 
 function hostLevel(row) {
@@ -2478,7 +2828,7 @@ async function loadHosts() {
       });
       el.querySelectorAll("[data-del-host]").forEach((btn) => {
         btn.addEventListener("click", async () => {
-          if (!confirm("删除该主机？")) return;
+          if (!(await AWNotify.confirm({ danger: true, message: "删除该主机？" }))) return;
           await api(`/api/hosts/${btn.dataset.delHost}`, { method: "DELETE" });
           await loadHosts();
         });
@@ -2581,7 +2931,11 @@ async function loadUsers() {
         el.querySelectorAll("[data-del-user]").forEach((btn) => {
           btn.addEventListener("click", async () => {
             if (btn.disabled) return;
-            if (!confirm("删除该用户？此操作不可恢复。")) return;
+            if (!(await AWNotify.confirm({
+              danger: true,
+              title: "删除用户",
+              message: "删除该用户？此操作不可恢复。",
+            }))) return;
             try {
               await api(`/api/users/${btn.dataset.delUser}`, { method: "DELETE" });
               await loadUsers();

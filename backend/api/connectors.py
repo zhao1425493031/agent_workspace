@@ -21,10 +21,22 @@ from backend.runtime.tools.host_tools import probe_host
 router = APIRouter(tags=["connectors"])
 
 
+class DataSourceConnection(BaseModel):
+    """Discrete DB connection fields (preferred over raw URI in UI)."""
+
+    path: str = ""
+    host: str = ""
+    port: int | None = None
+    username: str = ""
+    password: str | None = None
+    database: str = ""
+
+
 class DataSourceCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     kind: str = Field(default="sqlite", pattern="^(sqlite|postgresql|mysql)$")
     dsn: str = ""
+    connection: DataSourceConnection | None = None
     table_allowlist: list[str] = Field(default_factory=list)
     ssh_host_id: str | None = None
     remote_host: str = "127.0.0.1"
@@ -37,6 +49,7 @@ class DataSourceUpdate(BaseModel):
     name: str | None = Field(default=None, max_length=120)
     kind: str | None = Field(default=None, pattern="^(sqlite|postgresql|mysql)$")
     dsn: str | None = None
+    connection: DataSourceConnection | None = None
     table_allowlist: list[str] | None = None
     ssh_host_id: str | None = None
     remote_host: str | None = None
@@ -79,6 +92,7 @@ class DataSourceTestPayload(BaseModel):
     id: str | None = None
     kind: str = Field(default="sqlite", pattern="^(sqlite|postgresql|mysql)$")
     dsn: str = ""
+    connection: DataSourceConnection | None = None
     table_allowlist: list[str] = Field(default_factory=list)
     ssh_host_id: str | None = None
     remote_host: str = "127.0.0.1"
@@ -106,42 +120,55 @@ async def test_data_source_connection(
     payload: DataSourceTestPayload, session: AsyncSession = Depends(get_db)
 ):
     from backend.core.crypto import decrypt_secret
-    from backend.runtime.tools.db_tools import probe_datasource
+    from backend.runtime.tools.db_tools import probe_datasource, resolve_dsn
 
-    dsn = (payload.dsn or "").strip()
-    if not dsn and payload.id:
+    existing_dsn = ""
+    kind = payload.kind
+    tables = list(payload.table_allowlist or [])
+    ssh_host_id = payload.ssh_host_id
+    remote_host = payload.remote_host
+    remote_port = payload.remote_port
+
+    if payload.id:
         row = await session.get(DataSource, payload.id)
         if row is None:
             raise HTTPException(status_code=404, detail="数据源不存在")
-        dsn = decrypt_secret(row.dsn_encrypted) if row.dsn_encrypted else ""
-        kind = row.kind
-        tables = []
-        try:
-            tables = json.loads(row.table_allowlist_json or "[]")
-        except json.JSONDecodeError:
-            tables = []
-        ssh_host_id = row.ssh_host_id
-        remote_host = row.remote_host
-        remote_port = row.remote_port
-        if payload.table_allowlist:
-            tables = payload.table_allowlist
-        if payload.ssh_host_id is not None:
-            ssh_host_id = payload.ssh_host_id or None
-        if payload.remote_host:
-            remote_host = payload.remote_host
-        if payload.remote_port:
-            remote_port = payload.remote_port
-        if payload.kind:
+        existing_dsn = decrypt_secret(row.dsn_encrypted) if row.dsn_encrypted else ""
+        if not payload.kind:
+            kind = row.kind
+        else:
             kind = payload.kind
-    else:
-        kind = payload.kind
-        tables = payload.table_allowlist
-        ssh_host_id = payload.ssh_host_id
-        remote_host = payload.remote_host
-        remote_port = payload.remote_port
+        if not tables:
+            try:
+                tables = json.loads(row.table_allowlist_json or "[]")
+            except json.JSONDecodeError:
+                tables = []
+        if ssh_host_id is None:
+            ssh_host_id = row.ssh_host_id
+        if not (payload.remote_host or "").strip():
+            remote_host = row.remote_host
+        if not payload.remote_port:
+            remote_port = row.remote_port
+
+    conn_dict = payload.connection.model_dump() if payload.connection else None
+    # Prefer explicit dsn from client when present (UI builds it from host/user/password/db).
+    raw_dsn = (payload.dsn or "").strip()
+    try:
+        dsn = raw_dsn or resolve_dsn(
+            kind,
+            dsn="",
+            connection=conn_dict,
+            existing_dsn=existing_dsn,
+            keep_password_if_blank=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     if not dsn:
-        raise HTTPException(status_code=400, detail="请填写连接信息（或先保存后再测）")
+        raise HTTPException(
+            status_code=400,
+            detail="请填写主机、端口、用户名、密码和数据库名后再测试",
+        )
 
     ok, detail = await probe_datasource(
         kind=kind,
@@ -223,16 +250,28 @@ async def create_data_source(
     ).scalar_one_or_none()
     if exists:
         raise HTTPException(status_code=400, detail="数据源名称已存在")
+    from backend.runtime.tools.db_tools import resolve_dsn
+
     if payload.ssh_host_id:
         host = await session.get(HostTarget, payload.ssh_host_id)
         if host is None:
             raise HTTPException(status_code=400, detail="SSH 主机不存在")
+    try:
+        dsn = resolve_dsn(
+            payload.kind,
+            dsn=payload.dsn or "",
+            connection=payload.connection.model_dump() if payload.connection else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not dsn:
+        raise HTTPException(status_code=400, detail="请填写连接信息")
     now = datetime.now(timezone.utc)
     row = DataSource(
         id=str(uuid.uuid4()),
         name=payload.name.strip(),
         kind=payload.kind,
-        dsn_encrypted=encrypt_secret(payload.dsn) if payload.dsn else "",
+        dsn_encrypted=encrypt_secret(dsn),
         table_allowlist_json=json.dumps(
             [t.strip() for t in payload.table_allowlist if t.strip()], ensure_ascii=False
         ),
@@ -267,6 +306,9 @@ async def update_data_source(
     from backend.runtime.audit import write_audit
     from backend.services.access import actor_from_request
 
+    from backend.core.crypto import decrypt_secret
+    from backend.runtime.tools.db_tools import resolve_dsn
+
     row = await session.get(DataSource, source_id)
     if row is None:
         raise HTTPException(status_code=404, detail="数据源不存在")
@@ -274,8 +316,20 @@ async def update_data_source(
         row.name = payload.name.strip()
     if payload.kind is not None:
         row.kind = payload.kind
-    if payload.dsn is not None and payload.dsn != "":
-        row.dsn_encrypted = encrypt_secret(payload.dsn)
+    if payload.connection is not None or (payload.dsn is not None and payload.dsn != ""):
+        existing = decrypt_secret(row.dsn_encrypted) if row.dsn_encrypted else ""
+        try:
+            dsn = resolve_dsn(
+                row.kind,
+                dsn=payload.dsn or "",
+                connection=payload.connection.model_dump() if payload.connection else None,
+                existing_dsn=existing,
+                keep_password_if_blank=True,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if dsn:
+            row.dsn_encrypted = encrypt_secret(dsn)
     if payload.table_allowlist is not None:
         row.table_allowlist_json = json.dumps(
             [t.strip() for t in payload.table_allowlist if t.strip()], ensure_ascii=False
@@ -329,13 +383,32 @@ async def delete_data_source(
 
 @router.post("/api/data-sources/{source_id}/test", dependencies=[Depends(require_api_token)])
 async def test_data_source(source_id: str, session: AsyncSession = Depends(get_db)):
-    from backend.runtime.tools.db_tools import db_schema
+    """List-row connectivity check — same as dialog probe (SELECT 1), not schema dump."""
+    from backend.core.crypto import decrypt_secret
+    from backend.runtime.tools.db_tools import probe_datasource
 
     row = await session.get(DataSource, source_id)
     if row is None:
         raise HTTPException(status_code=404, detail="数据源不存在")
-    ok, text = await db_schema("_", {"source_id": source_id})
-    return {"ok": ok, "detail": text}
+    dsn = decrypt_secret(row.dsn_encrypted) if row.dsn_encrypted else ""
+    if not dsn:
+        raise HTTPException(status_code=400, detail="该数据源未配置连接信息")
+    try:
+        tables = json.loads(row.table_allowlist_json or "[]")
+    except json.JSONDecodeError:
+        tables = []
+    tables = [str(t).strip() for t in tables if str(t).strip()]
+    ok, detail = await probe_datasource(
+        kind=row.kind,
+        dsn=dsn,
+        table_allowlist=tables,
+        ssh_host_id=row.ssh_host_id,
+        remote_host=row.remote_host,
+        remote_port=row.remote_port,
+    )
+    if ok and not tables:
+        detail = f"{detail}；提示：尚未配置表白名单，AI 查询前请先在编辑里填写"
+    return {"ok": ok, "detail": detail}
 
 
 @router.get("/api/hosts", dependencies=[Depends(require_api_token)])

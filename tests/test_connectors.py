@@ -14,8 +14,11 @@ from backend.runtime.ssh_runner import host_dict
 from backend.runtime.tools.db_tools import (
     _tables_mentioned,
     _validate_select,
+    build_dsn,
     db_schema,
+    parse_dsn,
     probe_datasource,
+    resolve_dsn,
     sql_query,
 )
 from backend.runtime.tools.registry import BUILTIN_TOOL_NAMES
@@ -146,3 +149,45 @@ async def test_host_dict_shape(tmp_path):
     assert data["has_secret"] is True
     assert data["check_allowlist"] == ["uptime"]
     await engine.dispose()
+
+
+def test_build_and_parse_mysql_dsn():
+    dsn = build_dsn(
+        "mysql",
+        host="127.0.0.1",
+        port=3306,
+        username="root",
+        password="s3cret!",
+        database="shop",
+    )
+    assert dsn.startswith("mysql://")
+    parsed = parse_dsn("mysql", dsn)
+    assert parsed["host"] == "127.0.0.1"
+    assert parsed["port"] == 3306
+    assert parsed["username"] == "root"
+    assert parsed["password"] == "s3cret!"
+    assert parsed["database"] == "shop"
+
+
+def test_resolve_dsn_keeps_password_when_blank():
+    existing = build_dsn(
+        "postgresql",
+        host="db.internal",
+        port=5432,
+        username="app",
+        password="keep-me",
+        database="orders",
+    )
+    merged = resolve_dsn(
+        "postgresql",
+        connection={
+            "host": "db.internal",
+            "port": 5432,
+            "username": "app",
+            "password": "",
+            "database": "orders",
+        },
+        existing_dsn=existing,
+        keep_password_if_blank=True,
+    )
+    assert parse_dsn("postgresql", merged)["password"] == "keep-me"

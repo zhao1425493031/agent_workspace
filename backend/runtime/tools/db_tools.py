@@ -5,6 +5,7 @@ import re
 import socket
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
+from urllib.parse import quote, unquote, urlparse
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
@@ -20,6 +21,8 @@ _FORBIDDEN = re.compile(
     r"attach|detach|pragma|copy|call|exec|execute|merge|into)\b",
     re.I,
 )
+
+_DEFAULT_DB_PORTS = {"postgresql": 5432, "mysql": 3306}
 
 
 def _validate_select(sql: str) -> str:
@@ -44,6 +47,137 @@ def _tables_mentioned(sql: str) -> set[str]:
     return found
 
 
+def default_db_port(kind: str) -> int:
+    return int(_DEFAULT_DB_PORTS.get(kind, 5432))
+
+
+def build_dsn(
+    kind: str,
+    *,
+    path: str = "",
+    host: str = "",
+    port: int | None = None,
+    username: str = "",
+    password: str = "",
+    database: str = "",
+) -> str:
+    """Build stored DSN from discrete connection fields (UI-friendly)."""
+    kind = (kind or "").strip().lower()
+    if kind == "sqlite":
+        p = (path or "").strip()
+        if not p:
+            raise ValueError("请填写 SQLite 文件路径")
+        return p
+    if kind not in ("postgresql", "mysql"):
+        raise ValueError(f"不支持的数据源类型：{kind}")
+    h = (host or "").strip()
+    if not h:
+        raise ValueError("请填写数据库主机")
+    db = (database or "").strip().lstrip("/")
+    if not db:
+        raise ValueError("请填写数据库名")
+    user = (username or "").strip() or "root"
+    pwd = password or ""
+    p = int(port or default_db_port(kind))
+    scheme = "postgresql" if kind == "postgresql" else "mysql"
+    auth = quote(user, safe="")
+    if pwd != "":
+        auth = f"{auth}:{quote(pwd, safe='')}"
+    return f"{scheme}://{auth}@{h}:{p}/{db}"
+
+
+def parse_dsn(kind: str, dsn: str) -> dict[str, Any]:
+    """Parse stored DSN into UI fields. Never required for runtime; used for edit form."""
+    raw = (dsn or "").strip()
+    kind = (kind or "").strip().lower()
+    out: dict[str, Any] = {
+        "path": "",
+        "host": "",
+        "port": default_db_port(kind) if kind in _DEFAULT_DB_PORTS else 5432,
+        "username": "",
+        "password": "",
+        "database": "",
+    }
+    if not raw:
+        return out
+    if kind == "sqlite" or (kind != "postgresql" and kind != "mysql" and "://" not in raw):
+        path = raw
+        if path.startswith("sqlite+aiosqlite:///"):
+            path = path[len("sqlite+aiosqlite:///") :]
+        elif path.startswith("sqlite:///"):
+            path = path[len("sqlite:///") :]
+        out["path"] = path
+        return out
+    try:
+        # Normalize driver prefixes for urlparse
+        norm = raw
+        for prefix, repl in (
+            ("postgresql+asyncpg://", "postgresql://"),
+            ("mysql+asyncmy://", "mysql://"),
+            ("mysql+pymysql://", "mysql://"),
+        ):
+            if norm.startswith(prefix):
+                norm = repl + norm[len(prefix) :]
+                break
+        u = urlparse(norm)
+        out["host"] = u.hostname or ""
+        out["port"] = int(u.port or default_db_port(kind))
+        out["username"] = unquote(u.username or "")
+        out["password"] = unquote(u.password or "")
+        out["database"] = (u.path or "").lstrip("/")
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def resolve_dsn(
+    kind: str,
+    *,
+    dsn: str = "",
+    connection: dict[str, Any] | None = None,
+    existing_dsn: str = "",
+    keep_password_if_blank: bool = False,
+) -> str:
+    """Prefer discrete connection fields; fall back to raw dsn / existing."""
+    if connection is not None:
+        parsed_existing = parse_dsn(kind, existing_dsn) if existing_dsn else {}
+        path = str(connection.get("path") or "")
+        host = str(connection.get("host") or "")
+        username = str(connection.get("username") or "")
+        database = str(connection.get("database") or "")
+        port_raw = connection.get("port")
+        port = int(port_raw) if port_raw not in (None, "") else default_db_port(kind)
+        password = connection.get("password")
+        if password is None:
+            password = ""
+        else:
+            password = str(password)
+        if keep_password_if_blank and password == "" and existing_dsn:
+            password = str(parsed_existing.get("password") or "")
+        # Empty connection for sqlite edit with only path blank → keep existing
+        if kind == "sqlite" and not path.strip():
+            if existing_dsn:
+                return existing_dsn
+            raise ValueError("请填写 SQLite 文件路径")
+        if kind != "sqlite" and not host.strip() and not database.strip() and existing_dsn:
+            return existing_dsn
+        return build_dsn(
+            kind,
+            path=path,
+            host=host,
+            port=port,
+            username=username,
+            password=password,
+            database=database,
+        )
+    text_dsn = (dsn or "").strip()
+    if text_dsn:
+        return text_dsn
+    if existing_dsn:
+        return existing_dsn
+    return ""
+
+
 def _async_url(kind: str, dsn: str) -> str:
     dsn = (dsn or "").strip()
     if kind == "sqlite":
@@ -56,13 +190,13 @@ def _async_url(kind: str, dsn: str) -> str:
             return dsn
         if dsn.startswith("postgresql://"):
             return dsn.replace("postgresql://", "postgresql+asyncpg://", 1)
-        raise ValueError("PostgreSQL DSN 需为 postgresql://user:pass@host:port/db")
+        raise ValueError("PostgreSQL 连接信息不完整")
     if kind == "mysql":
         if dsn.startswith("mysql+"):
             return dsn
         if dsn.startswith("mysql://"):
             return dsn.replace("mysql://", "mysql+asyncmy://", 1)
-        raise ValueError("MySQL DSN 需为 mysql://user:pass@host:port/db")
+        raise ValueError("MySQL 连接信息不完整")
     raise ValueError(f"不支持的数据源类型：{kind}")
 
 
@@ -284,16 +418,29 @@ async def probe_datasource(
         return False, f"连接失败：{exc}"
 
 
-def datasource_dict(row: DataSource) -> dict[str, Any]:
+def datasource_dict(row: DataSource, *, include_secret_fields: bool = False) -> dict[str, Any]:
     try:
         tables = json.loads(row.table_allowlist_json or "[]")
     except json.JSONDecodeError:
         tables = []
+    raw = decrypt_secret(row.dsn_encrypted) if row.dsn_encrypted else ""
+    parsed = parse_dsn(row.kind, raw)
+    connection = {
+        "path": parsed.get("path") or "",
+        "host": parsed.get("host") or "",
+        "port": parsed.get("port") or default_db_port(row.kind),
+        "username": parsed.get("username") or "",
+        "database": parsed.get("database") or "",
+        "has_password": bool(parsed.get("password")),
+    }
+    if include_secret_fields:
+        connection["password"] = parsed.get("password") or ""
     return {
         "id": row.id,
         "name": row.name,
         "kind": row.kind,
         "has_dsn": bool(row.dsn_encrypted),
+        "connection": connection,
         "table_allowlist": tables,
         "ssh_host_id": row.ssh_host_id,
         "remote_host": row.remote_host,
