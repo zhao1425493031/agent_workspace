@@ -87,8 +87,8 @@ class Settings(BaseSettings):
     shell_timeout_sec: int = 30
     shell_max_output_chars: int = 8000
     shell_backend: Literal["process", "docker"] = "process"
-    shell_allowlist: str = "python,python3,pip,pytest,node,npm,npx,git,ls,dir,type,cat,echo,pwd,whoami,rg,findstr,ffmpeg,ffprobe"
-    shell_allowlist_production: str = "python,python3,pytest,node,npm,npx,git,ls,dir,type,cat,echo,pwd,whoami,rg,findstr,ffmpeg,ffprobe"
+    shell_allowlist: str = "python,python3,pip,pytest,node,npm,npx,git,ls,dir,type,cat,echo,pwd,whoami,rg,findstr,ffmpeg,ffprobe,ruff"
+    shell_allowlist_production: str = "python,python3,pytest,node,npm,npx,git,ls,dir,type,cat,echo,pwd,whoami,rg,findstr,ffmpeg,ffprobe,ruff"
     docker_image: str = "python:3.11-slim"
     docker_network_disabled: bool = True
     docker_run_hardened: bool = True
@@ -98,6 +98,8 @@ class Settings(BaseSettings):
     memory_search_scan_limit: int = 500
     # When openai_compatible fails at write time, still store local hash (runtime-safe)
     embedding_strict_write: bool = False
+    # Local repo workspace: allow `git push` (default off)
+    repo_git_allow_push: bool = False
     llm_stream: bool = True
     context_max_messages: int = 24
     context_summarize_chars: int = 6000

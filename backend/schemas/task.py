@@ -19,6 +19,7 @@ class TaskCreate(BaseModel):
     description: str = Field(default="", max_length=5000)
     agent: str
     execution_mode: Literal["auto", "chat", "task"] = "auto"
+    repo_id: str | None = Field(default=None, max_length=36)
     image_urls: list[str] = Field(default_factory=list, max_length=5)
     files: list[FileAttachment] = Field(default_factory=list, max_length=5)
 
@@ -92,6 +93,8 @@ class TaskRead(BaseModel):
     attempt: int = 0
     max_attempts: int = 3
     created_by: str | None = None
+    workspace_id: str | None = None
+    repo_id: str | None = None
     created_at: datetime
     updated_at: datetime
     started_at: datetime | None = None

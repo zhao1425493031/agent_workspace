@@ -10,9 +10,11 @@ from backend.core.config import get_settings
 
 
 def _sandbox_cwd() -> Path:
-    from backend.runtime.workspace_scope import scoped_root
-    root = scoped_root(Path(get_settings().workspace_sandbox_dir))
-    root.mkdir(parents=True, exist_ok=True)
+    from backend.runtime.workspace_scope import active_work_root, in_repo_mode
+
+    root = active_work_root(Path(get_settings().workspace_sandbox_dir))
+    if not in_repo_mode():
+        root.mkdir(parents=True, exist_ok=True)
     return root.resolve()
 
 
@@ -26,6 +28,11 @@ def _check_allowlist(argv: list[str]) -> str | None:
         exe = exe[:-4]
     if exe not in allowed:
         return f"命令不在白名单：{exe}（允许：{', '.join(sorted(allowed))}）"
+    from backend.runtime.repo_workspace import git_command_blocked
+
+    blocked = git_command_blocked(argv)
+    if blocked:
+        return blocked
     return None
 
 

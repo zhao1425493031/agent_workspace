@@ -141,6 +141,11 @@ NEW_TASK_WORKSPACE_COLUMNS: dict[str, dict[str, str]] = {
         "mysql": "VARCHAR(36) NULL",
         "postgresql": "VARCHAR(36)",
     },
+    "repo_id": {
+        "sqlite": "VARCHAR(36)",
+        "mysql": "VARCHAR(36) NULL",
+        "postgresql": "VARCHAR(36)",
+    },
 }
 
 

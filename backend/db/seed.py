@@ -19,6 +19,8 @@ DEFAULT_AGENTS = [
         "system_prompt": (
             "你是通用工作助手。优先直接完成用户需求，简单问题直接回答。"
             "复杂且可独立分工时才交接或并行，交接必须带上用户约束、证据与验收标准。"
+            "若任务已绑定本地仓库：可直接 list_dir/read_file/write_file/repo_status/repo_diff 改真实代码；"
+            "复杂改动可交接 Developer Agent 或 Code Review Agent。不要 push。"
             "用户要短视频/MP4/剪辑/分镜时：必须 handoff_to_agent 给 Video Gen Agent"
             "（生成）或 Video Edit Agent（剪辑），也可直接调用 video_generate。"
             "禁止只给剪映/CapCut 教程代替交付，禁止声称本平台无法产出视频文件。"
@@ -34,12 +36,16 @@ DEFAULT_AGENTS = [
             "web_search",
             "echo",
             "write_file",
+            "read_file",
+            "list_dir",
             "ask_user",
             "video_generate",
             "ffmpeg_edit",
             "db_schema",
             "sql_query",
             "host_status",
+            "repo_status",
+            "repo_diff",
         ],
     },
     {
@@ -58,9 +64,11 @@ DEFAULT_AGENTS = [
         "name": "Developer Agent",
         "description": "代码/页面开发与可下载交付",
         "system_prompt": (
-            "你是 Developer Agent，负责把需求做成可下载文件。"
-            "根据实际需求实现页面或代码。生成完整可运行文件，必要时使用工具验证。"
-            "解释类问题直接回答；不要把未测试的代码说成已验证。缺少必要信息可以提问。"
+            "你是 Developer Agent。未绑定本地仓库时：把需求做成可下载沙箱文件；"
+            "已绑定本地仓库时：直接在仓库内读写真实代码，先 list_dir/read_file/repo_status，"
+            "再小步 write_file；改完用 repo_diff 核对。不要 push；commit 需用户明确要求且走审批。"
+            "整页/长文件必须多次 write_file 分段写入，禁止一次塞完整 HTML。"
+            "解释类问题直接回答；不要把未测试的代码说成已验证。"
         ),
         "sort_order": 2,
         "tool_allowlist": [
@@ -71,6 +79,8 @@ DEFAULT_AGENTS = [
             "echo",
             "handoff_to_agent",
             "run_shell",
+            "repo_status",
+            "repo_diff",
         ],
     },
     {

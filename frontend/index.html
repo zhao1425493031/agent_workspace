@@ -9,7 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/assets/css/app.css?v=3.3.19">
   <link rel="stylesheet" href="/assets/css/workspace.css?v=3.3.16">
-  <link rel="stylesheet" href="/assets/css/timeline.css?v=3.3.16">
+  <link rel="stylesheet" href="/assets/css/timeline.css?v=3.3.21">
   <link rel="stylesheet" href="/assets/css/notify.css?v=3.3.16">
 </head>
 <body>
@@ -119,6 +119,7 @@
         </div>
         <div class="cap-tabs memory-tabs">
           <button class="tab active" data-memory="notes" type="button">任务记忆</button>
+          <button class="tab" data-memory="repos" type="button">本地仓库</button>
           <button class="tab" data-memory="sources" type="button">数据源</button>
         </div>
         <div id="memory-notes" class="memory-pane">
@@ -150,6 +151,19 @@
             </div>
           </div>
           <div id="memory-list" class="manage-list"></div>
+        </div>
+        <div id="memory-repos" class="memory-pane hidden">
+          <p class="hint">登记本机项目目录后，创建任务时可绑定；助手将在该目录内读写真实代码（默认禁止 git push）。</p>
+          <div class="panel" style="margin-bottom:12px">
+            <h3>添加仓库</h3>
+            <input id="repo-name" placeholder="名称（如 my-app）" autocomplete="off">
+            <input id="repo-path" placeholder="绝对路径（如 C:\python\workspace\my-app）" style="margin-top:8px" autocomplete="off">
+            <input id="repo-ignore" placeholder="额外忽略名，逗号分隔（可选）" style="margin-top:8px" autocomplete="off">
+            <div class="composer-row" style="margin-top:8px">
+              <button class="primary" id="repo-add-btn" type="button">登记</button>
+            </div>
+          </div>
+          <div id="repos-list" class="manage-list"></div>
         </div>
         <div id="memory-sources" class="memory-pane hidden">
           <div class="col-head ds-pane-head">
@@ -199,7 +213,7 @@
         <div id="welcome-panel" class="welcome-panel">
           <p class="welcome-brand">Agent Workspace</p>
           <h2>把下一件事说清楚，交给助手去做。</h2>
-          <p class="lede">调研、写作、交付文件——在同一段对话里完成。</p>
+          <p class="lede">调研、写作、改本地仓库——在同一段对话里完成。</p>
           <div id="template-grid" class="template-grid"></div>
           <div class="ask-box">
             <input id="goal-name" maxlength="120" placeholder="例如：为 IT 公司做一版官网首页" autocomplete="off" data-lpignore="true" data-1p-ignore>
@@ -212,6 +226,7 @@
             </details>
             <div class="ask-actions">
               <label class="mode-control">工作方式 <select id="execution-mode"><option value="auto">自动判断</option><option value="chat">对话</option><option value="task">执行任务</option></select></label>
+              <label class="mode-control">本地仓库 <select id="goal-repo" aria-label="本地仓库"><option value="">沙箱（不改本地仓库）</option></select></label>
               <button class="primary" id="launch-btn" type="button">开始对话</button>
             </div>
           </div>
@@ -238,7 +253,7 @@
             <div id="composer-attachments" class="composer-attachments" hidden></div>
             <label for="chat-input" class="sr-only">发送消息</label>
             <textarea id="chat-input" rows="2" maxlength="8000" placeholder="问点什么，或把下一件事交给我…" autocomplete="off"></textarea>
-            <div class="composer-footer"><div class="composer-tools"><span class="composer-agent">✳ Workspace</span><label class="composer-mode"><span class="sr-only">工作方式</span><select id="chat-mode" aria-label="工作方式"><option value="auto">自动判断</option><option value="chat">对话</option><option value="task">执行任务</option></select></label></div><div class="composer-submit"><button id="composer-stop" class="ghost" type="button" hidden>■ 停止</button><label class="composer-icon-btn" title="添加附件" aria-label="添加附件"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-8.49 8.49a5.5 5.5 0 01-7.78-7.78l8.49-8.49a3.5 3.5 0 014.95 4.95l-8.5 8.49a1.5 1.5 0 01-2.12-2.12l7.78-7.78"/></svg><input id="chat-images" type="file" multiple hidden></label><button class="primary" id="chat-send" type="submit" aria-label="发送消息">↑</button></div></div>
+            <div class="composer-footer"><div class="composer-tools"><span class="composer-agent">✳ Workspace</span><label class="composer-mode"><span class="sr-only">工作方式</span><select id="chat-mode" aria-label="工作方式"><option value="auto">自动判断</option><option value="chat">对话</option><option value="task">执行任务</option></select></label><label class="composer-mode"><span class="sr-only">本地仓库</span><select id="chat-repo" aria-label="本地仓库"><option value="">沙箱（不改本地仓库）</option></select></label></div><div class="composer-submit"><button id="composer-stop" class="ghost" type="button" hidden>■ 停止</button><label class="composer-icon-btn" title="添加附件" aria-label="添加附件"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-8.49 8.49a5.5 5.5 0 01-7.78-7.78l8.49-8.49a3.5 3.5 0 014.95 4.95l-8.5 8.49a1.5 1.5 0 01-2.12-2.12l7.78-7.78"/></svg><input id="chat-images" type="file" multiple hidden></label><button class="primary" id="chat-send" type="submit" aria-label="发送消息">↑</button></div></div>
             <div class="composer-hint">Enter 发送 · Shift + Enter 换行 <span>重要结果请核实</span></div>
           </form>
           <details class="execution-details"><summary>执行进度</summary>
@@ -296,6 +311,7 @@
           </div>
         </div>
         <div id="tab-result" class="delivery-pane">
+          <div id="repo-changes-panel" class="panel hidden" style="margin-bottom:12px"></div>
           <div id="result-empty" class="delivery-empty">
             <strong>还没有结果</strong>
             <p>选择左侧历史，或从中间发起一项新工作。完成后摘要会显示在这里。</p>
@@ -846,11 +862,11 @@
 
   <script src="/assets/js/chat-ui.js?v=3.3.2"></script>
   <script src="/assets/js/smooth-stream.js?v=3.3.2"></script>
-  <script src="/assets/js/timeline-ui.js?v=3.3.15"></script>
+  <script src="/assets/js/timeline-ui.js?v=3.3.21"></script>
   <script src="/assets/js/modules/auth.js?v=3.3.2"></script>
   <script src="/assets/js/modules/paged-list.js?v=3.3.2"></script>
   <script src="/assets/js/modules/settings-view.js?v=3.3.2"></script>
   <script src="/assets/js/modules/ui-notify.js?v=3.3.14"></script>
-  <script src="/assets/js/app.js?v=3.3.19"></script>
+  <script src="/assets/js/app.js?v=3.3.21"></script>
 </body>
 </html>

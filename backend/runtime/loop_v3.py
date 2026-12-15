@@ -87,6 +87,13 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
               "执行任务时保留用户约束，完成后说明结果、验证和未完成项；不可把失败说成成功。"
               "不要反复重试相同失败。达到预算应诚实说明限制。"
               "输出的是对用户可见的正文，避免泄露内部思考。"
+            + (
+                "\n【大文件/整页交付】禁止在一次回复或一次 write_file 中塞完整长页。"
+                "先写骨架，再按区块多次 write_file 增量补全（每次一小段）；"
+                "不要在对话正文粘贴整页 HTML/长代码。"
+                if mode == "task"
+                else ""
+            )
             + (("\n" + skills) if skills else ""))
 
     messages = [{"role": "system", "content": prompt()}, *history]
@@ -138,6 +145,13 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
     budget = max(1, min(settings.agent_max_steps, 6 if mode == "chat" else 24))
     tool_count = 0
     tool_budget = 8 if mode == "chat" or child else 24
+    length_continues = 0
+    max_length_continues = 4 if mode == "task" else 2
+    length_nudge = (
+        "上一轮输出触达模型上限，内容可能不完整。"
+        "请从断点继续：用 write_file 分段写入（每次一小段），禁止一次塞整页；"
+        "不要重复已完成部分，不要只在对话里贴长代码。"
+    )
     for step in range(budget + 1):
         pending = await consume_pending_messages(task_id) if not child else []
         messages.extend({"role": "user", "content": p} for p in pending)
@@ -146,6 +160,14 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
             messages.append({"role": "user", "content": "执行预算已到。停止调用工具，汇总已有结果，明确未完成项和原因。"})
         messages = maybe_compress_messages(messages)
         await checkpoint("generating")
+        await _emit(
+            task_id,
+            "status",
+            "正在生成",
+            f"第 {step + 1} 步 · max_tokens={getattr(model, 'max_tokens', '')}",
+            agent=agent_name,
+            payload={"mode": mode, "phase": "generating", "step": step},
+        )
         await _emit(task_id, "response_start", "正在回答", agent=agent_name,
                     payload={"step": step, "child": child})
         stream_buffer: list[str] = []
@@ -170,10 +192,42 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
                         payload={"step": step, "child": child}, log=False)
         text = extract_assistant_text(message)
         calls = normalize_tool_calls(message.get("tool_calls") or [])
+        finish = str(message.get("_finish_reason") or "")
         await _emit(task_id, "response_end", "回答片段完成", text, agent=agent_name,
-                    payload={"step": step, "child": child, "has_tools": bool(calls)})
-        if message.get("_finish_reason") in {"length", "max_tokens"}:
-            raise LLMError("回答达到模型输出上限，内容可能不完整。请提高 max_tokens 或缩小任务范围。")
+                    payload={"step": step, "child": child, "has_tools": bool(calls), "finish_reason": finish})
+        length_partial_tools = False
+        # Cursor-like: output cap → continue in chunks instead of failing the whole turn.
+        if finish in {"length", "max_tokens"}:
+            valid_calls = [c for c in calls if not c.get("_invalid_arguments")]
+            if valid_calls and not force_final:
+                calls = valid_calls
+                length_partial_tools = True
+                await _emit(
+                    task_id,
+                    "status",
+                    "输出触顶，先执行已完整的工具调用",
+                    agent=agent_name,
+                    payload={"phase": "length_partial_tools", "step": step},
+                )
+            elif length_continues < max_length_continues and not force_final:
+                length_continues += 1
+                await _emit(
+                    task_id,
+                    "status",
+                    "输出触顶，分段继续",
+                    f"续写 {length_continues}/{max_length_continues}",
+                    agent=agent_name,
+                    payload={"phase": "length_continue", "step": step, "attempt": length_continues},
+                )
+                if text.strip():
+                    messages.append({"role": "assistant", "content": text})
+                messages.append({"role": "user", "content": length_nudge})
+                continue
+            else:
+                raise LLMError(
+                    "回答多次达到模型输出上限仍未完成。"
+                    "请提高 max_tokens，或缩小范围（要求分段 write_file）后重试。"
+                )
         if force_final and calls:
             raise LLMError("已达到执行预算，模型仍请求工具调用；执行已停止，可缩小范围后重试。")
         if not calls:
@@ -321,6 +375,9 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
             messages[0] = {"role": "system", "content": prompt()}
             messages.append({"role": "user", "content": "交接说明（保留上述原始需求和证据）：\n" + str(brief)})
             await _emit(task_id, "handoff", "交接至 " + agent_name, str(brief), agent=agent_name)
+        if length_partial_tools and length_continues < max_length_continues:
+            length_continues += 1
+            messages.append({"role": "user", "content": length_nudge})
         await checkpoint("tools_completed")
     if not final:
         raise LLMError("执行已达到预算，未得到有效最终答复。")

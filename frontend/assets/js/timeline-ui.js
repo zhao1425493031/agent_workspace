@@ -3,7 +3,7 @@
   const markdown = window.WorkspaceChat.markdown;
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   const terminal = s => ["completed", "failed", "cancelled", "timed_out"].includes(s);
-  const names = {web_search:"检索资料", fetch_url:"阅读来源", write_file:"生成文件", read_file:"读取文件", list_dir:"查看工作目录", run_shell:"执行验证", spawn_agents:"并行协作", handoff_to_agent:"交接助手", ask_user:"等待你的回复", memory_search:"查找参考", memory_write:"保存记忆", db_schema:"查看库结构", sql_query:"查询数据库", host_status:"主机巡检"};
+  const names = {web_search:"检索资料", fetch_url:"阅读来源", write_file:"写入文件", read_file:"读取文件", list_dir:"查看工作目录", run_shell:"执行验证", spawn_agents:"并行协作", handoff_to_agent:"交接助手", ask_user:"等待你的回复", memory_search:"查找参考", memory_write:"保存记忆", db_schema:"查看库结构", sql_query:"查询数据库", host_status:"主机巡检", repo_status:"仓库状态", repo_diff:"仓库 Diff", create_archive:"打包 ZIP"};
   const normalized = t => { const s=String(t || ""); return /^\d{4}-\d\d-\d\dT/.test(s) && !/(Z|[+-]\d\d:\d\d)$/i.test(s) ? s+"Z" : s; };
   const stamp = t => { const n = Date.parse(normalized(t)); return Number.isFinite(n) ? n : 0; };
   const time = t => t ? new Date(normalized(t)).toLocaleTimeString("zh-CN", {hour:"2-digit", minute:"2-digit",timeZone:"Asia/Tokyo"}) : "";
@@ -43,6 +43,8 @@
         if (item) { item.state = p.ok === false ? "failed" : "done"; item.result = e.content; item.duration = Math.max(0, (stamp(e.created_at)-item.at)/1000); }
       } else if (e.event_type === "handoff") {
         nodes.push({type:"activity", key:"e-"+e.seq, at:stamp(e.created_at), order:e.seq, title:e.title || "交接助手", agent:p.agent, state:"done", content:e.content});
+      } else if (e.event_type === "status" && (p.phase === "length_continue" || p.phase === "length_partial_tools")) {
+        nodes.push({type:"activity", key:"e-"+e.seq, at:stamp(e.created_at), order:e.seq, title:e.title || "分段继续", agent:p.agent || "Workspace", state:"done", content:e.content || ""});
       } else if (e.event_type === "approval" && (p.status === "pending" || p.hitl)) {
         nodes.push({type:"question", key:"q-"+e.seq, at:stamp(e.created_at), order:e.seq, content:e.content, approvalId:p.approval_id});
       } else if (e.event_type === "response_end" && p.has_tools && !p.child && e.content) {
@@ -157,7 +159,18 @@
       html += `<section class="thread-node zip-delivery"><span class="thread-dot file-dot">↓</span><button type="button" class="thread-artifact" data-download-bundle><span class="file-type">ZIP</span><span class="file-description"><strong>全部文件打包下载</strong><small>${packable.length} 个文件 · 保留目录结构</small></span><span class="file-open">↓</span></button></section>`;
     }
     if (partial && !partialInserted) html += liveResponseHtml();
-    if (!terminal(data.status) && !partial) html += `<div class="thread-node thread-working"><span class="thread-dot assistant-dot working">✳</span><div class="thinking-dots"><i></i><i></i><i></i></div><span>${data.status === "waiting_approval" ? "等待你确认后继续" : "正在处理你的消息"}</span></div>`;
+    const hasRunningActivity = nodes.some((n) => n.type === "activity" && n.state === "running");
+    if (!terminal(data.status) && !partial) {
+      let workingLabel = "正在处理你的消息";
+      if (data.status === "waiting_approval") workingLabel = "等待你确认后继续";
+      else if (streamOpen) workingLabel = "正在生成回复…";
+      else if (hasRunningActivity) workingLabel = "工具执行中…";
+      else {
+        const lastStatus = [...events.values()].reverse().find((e) => e.event_type === "status");
+        if (lastStatus?.title) workingLabel = lastStatus.title;
+      }
+      html += `<div class="thread-node thread-working"><span class="thread-dot assistant-dot working">✳</span><div class="thinking-dots"><i></i><i></i><i></i></div><span>${esc(workingLabel)}</span></div>`;
+    }
     if (data.error_message) html += `<div class="thread-node"><span class="thread-dot error-dot">!</span><div class="thread-error"><strong>这一步暂时没有完成</strong><p>${esc(data.error_message)}</p><small>对话已保留。你可以补充要求，或点击上方重试。</small></div></div>`;
     if (terminal(data.status)) html += `<div class="thread-end"><span>${data.status === "completed" ? "✓ 本轮已完成，可以继续追问" : "本轮已结束，可以继续对话"}</span></div>`;
     box.innerHTML = `<div class="conversation-track">${html}</div>`;

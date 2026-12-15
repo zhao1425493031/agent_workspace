@@ -96,6 +96,30 @@ async def test_completed_conversation_continues_with_history(runtime, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_output_length_continues_instead_of_failing(runtime, monkeypatch):
+    """finish_reason=length should nudge and continue, not hard-fail the turn."""
+    seen_batches: list[list] = []
+
+    async def complete(**kwargs):
+        msgs = list(kwargs.get("messages") or [])
+        seen_batches.append(msgs)
+        if len(seen_batches) == 1:
+            return {
+                "role": "assistant",
+                "content": "<html>partial…",
+                "_finish_reason": "length",
+            }
+        return {"role": "assistant", "content": "已分段写完首页骨架。", "_finish_reason": "stop"}
+
+    monkeypatch.setattr(loop_v3, "chat_completion_stream", complete)
+    monkeypatch.setattr(loop_v3, "execute_tool", AsyncMock(side_effect=AssertionError("no tools")))
+    result = await loop_v3.run_turn("t", "Main Agent", "你好", "")
+    assert "骨架" in result or "写完" in result
+    assert len(seen_batches) == 2
+    assert any("触达模型上限" in str(m.get("content") or "") for m in seen_batches[1])
+
+
+@pytest.mark.asyncio
 async def test_repeated_tools_stop_and_force_final(runtime, monkeypatch):
     calls = 0
     async def complete(**kwargs):

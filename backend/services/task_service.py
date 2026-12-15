@@ -142,6 +142,18 @@ class TaskService:
         files = [f.model_dump() if hasattr(f, "model_dump") else f for f in (payload.files or [])]
         attachments = attachments_from_payload(images, files)
         owner = ownership_key(actor) if actor else None
+        repo_id = (payload.repo_id or "").strip() or None
+        if repo_id:
+            from backend.models.repos import LocalRepo
+            from backend.runtime.repo_workspace import validate_repo_root
+
+            repo = await self.session.get(LocalRepo, repo_id)
+            if repo is None or not repo.enabled:
+                raise HTTPException(status_code=422, detail="无效或已禁用的本地仓库")
+            try:
+                validate_repo_root(repo.root_path)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=f"仓库路径无效：{exc}") from exc
         task = Task(
             id=str(uuid.uuid4()),
             name=name,
@@ -156,6 +168,7 @@ class TaskService:
             image_urls_json=json.dumps(images, ensure_ascii=False),
             checkpoint_json="{}",
             created_by=owner,
+            repo_id=repo_id,
             created_at=now,
             updated_at=now,
         )

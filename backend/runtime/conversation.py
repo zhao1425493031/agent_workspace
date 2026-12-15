@@ -155,8 +155,9 @@ def route_mode(text: str, requested: str) -> str:
         return "chat"
     # Only explicit production/action requests activate the execution workflow.
     actions = ("打包", "zip", "压缩包", "制作", "创建", "生成", "写一个", "写一份", "帮我写", "开发", "修复", "重构",
-               "做一个", "做一版", "执行", "保存为", "导出", "调研", "build ", "create ",
-               "implement ", "fix ", "write ", "research ")
+               "做一个", "做一版", "执行", "保存为", "导出", "调研", "改代码", "改仓库", "审阅", "code review",
+               "更新 readme", "写 readme", "build ", "create ",
+               "implement ", "fix ", "write ", "research ", "refactor ", "review ")
     return "task" if any(k in text.lower() for k in actions) else "chat"
 
 

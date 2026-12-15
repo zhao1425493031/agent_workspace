@@ -21,6 +21,23 @@ const AGENT_LABELS = {
 
 const TEMPLATES = [
   {
+    title: "改本地仓库",
+    desc: "先选下方「本地仓库」，再描述要改的功能或 bug。",
+    name: "在已绑定仓库中修改代码",
+    detail: "请先 repo_status 与 list_dir，再小步修改相关文件；改完 repo_diff。不要 push。",
+    preferRepo: true,
+    mode: "task",
+  },
+  {
+    title: "仓库 Code Review",
+    desc: "审阅当前仓库变更或指定模块。",
+    name: "对本仓库做一次代码审阅",
+    detail: "使用 Code Review Agent：repo_status → 读关键文件 → 按阻断/重要/建议输出；可选给补丁。",
+    preferRepo: true,
+    mode: "task",
+    agentHint: "Code Review Agent",
+  },
+  {
     title: "行业官网首页",
     desc: "为 IT / 科技公司设计一版主页，含价值主张与 CTA。",
     name: "WEB开发，做一个IT相关行业的主页",
@@ -33,18 +50,17 @@ const TEMPLATES = [
     detail: "请做调研并写入 reports/final.md，包含结论 / 证据 / 来源三节。"
   },
   {
-    title: "周报摘要",
-    desc: "把本周工作整理成可读周报。",
-    name: "生成本周工作周报摘要",
-    detail: "输出结构清晰的周报：进展、风险、下周计划。"
+    title: "写仓库 README",
+    desc: "绑定仓库后直接更新 README.md。",
+    name: "更新本仓库 README",
+    detail: "用 Doc Writer Agent：确认读者后写/改 README.md，保留现有正确信息。",
+    preferRepo: true,
+    mode: "task",
+    agentHint: "Doc Writer Agent",
   },
-  {
-    title: "技术方案大纲",
-    desc: "按目标拆解模块、依赖与里程碑。",
-    name: "输出技术方案大纲",
-    detail: "给出目标、架构要点、模块拆分、风险与里程碑。"
-  }
 ];
+
+let localRepos = [];
 
 const TOOL_LABELS = {
   web_search: "检索资料",
@@ -61,7 +77,9 @@ const TOOL_LABELS = {
   memory_write: "写入记忆",
   db_schema: "查看数据源结构",
   sql_query: "查询数据源",
-  host_status: "主机巡检"
+  host_status: "主机巡检",
+  repo_status: "仓库状态",
+  repo_diff: "仓库 Diff",
 };
 
 const LANE_COLORS = ["#2f81f7", "#3fb950", "#d29922", "#a371f7", "#f85149", "#79b8ff", "#56d364"];
@@ -347,6 +365,15 @@ function showWelcome() {
   updateActionButtons("idle");
   WorkspaceChat.state("");
   $("chat-input").value = sessionStorage.getItem("aw_draft_new") || "";
+  if ($("chat-repo")) {
+    $("chat-repo").disabled = false;
+    fillRepoSelect();
+  }
+  const panel = $("repo-changes-panel");
+  if (panel) {
+    panel.classList.add("hidden");
+    panel.innerHTML = "";
+  }
   setResultEmpty(true);
   setDeliveryEmpty(true);
   $("final-result").textContent = "";
@@ -497,6 +524,19 @@ function renderTemplates() {
       const t = TEMPLATES[Number(btn.dataset.template)];
       if ($("goal-name")) $("goal-name").value = t.name;
       if ($("goal-desc")) $("goal-desc").value = t.detail;
+      if (t.mode && $("chat-mode")) $("chat-mode").value = t.mode;
+      if (t.preferRepo && $("chat-repo") && !$("chat-repo").value && localRepos.length) {
+        const enabled = localRepos.find((r) => r.enabled);
+        if (enabled) $("chat-repo").value = enabled.id;
+      }
+      if (t.agentHint && $("goal-agent")) {
+        const opt = Array.from($("goal-agent").options).find((o) => o.textContent.includes(t.agentHint) || o.value === t.agentHint);
+        if (opt) $("goal-agent").value = opt.value;
+      }
+      if (t.preferRepo && $("goal-repo") && !$("goal-repo").value && localRepos.length) {
+        const enabled = localRepos.find((r) => r.enabled);
+        if (enabled) $("goal-repo").value = enabled.id;
+      }
       const input = $("chat-input");
       if (!input) return;
       input.value = t.name + (t.detail ? "\n" + t.detail : "");
@@ -508,6 +548,99 @@ function renderTemplates() {
       document.querySelector(".composer-zone")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
     });
   });
+}
+
+function fillRepoSelect() {
+  const opts = '<option value="">沙箱（不改本地仓库）</option>' +
+    localRepos.filter((r) => r.enabled).map((r) =>
+      `<option value="${escapeHtml(r.id)}">${escapeHtml(r.name)}</option>`
+    ).join("");
+  for (const id of ["chat-repo", "goal-repo"]) {
+    const sel = $(id);
+    if (!sel) continue;
+    const cur = sel.value;
+    sel.innerHTML = opts;
+    if (cur && Array.from(sel.options).some((o) => o.value === cur)) sel.value = cur;
+  }
+}
+
+async function loadLocalRepos() {
+  try {
+    localRepos = await api("/api/repos");
+  } catch {
+    localRepos = [];
+  }
+  fillRepoSelect();
+  renderReposList();
+}
+
+function renderReposList() {
+  const el = $("repos-list");
+  if (!el || !window.AWPagedList) return;
+  window.AWPagedList.set("repos-list", localRepos, {
+    searchable: false,
+    empty: "尚未登记本地仓库。添加后，创建任务时可选择并直接改真实代码。",
+    renderItems: (rows, box) => {
+      box.innerHTML = rows.map((r) => `
+        <div class="manage-item">
+          <div>
+            <b>${escapeHtml(r.name)}</b>
+            <small>${escapeHtml(r.root_path)}</small>
+            <small>${r.exists ? (r.is_git ? "git 仓库" : "目录") : "路径不存在"}${r.enabled ? "" : " · 已禁用"}</small>
+          </div>
+          <div class="manage-actions">
+            <button class="ghost" data-repo-status="${escapeHtml(r.id)}">状态</button>
+            <button class="ghost danger" data-del-repo="${escapeHtml(r.id)}">删除</button>
+          </div>
+        </div>`).join("");
+    },
+    bind: (box) => {
+      box.querySelectorAll("[data-del-repo]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          if (!(await AWNotify.confirm({ danger: true, message: "删除该仓库登记？（不会删除磁盘文件）" }))) return;
+          await api(`/api/repos/${btn.dataset.delRepo}`, { method: "DELETE" });
+          await loadLocalRepos();
+        });
+      });
+      box.querySelectorAll("[data-repo-status]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            const st = await api(`/api/repos/${btn.dataset.repoStatus}/status`);
+            alert(st.status_text || JSON.stringify(st.changed_files || [], null, 2));
+          } catch (e) {
+            alert(e.message || String(e));
+          }
+        });
+      });
+    },
+  });
+}
+
+async function refreshTaskRepoChanges(taskId) {
+  const box = $("repo-changes-panel");
+  if (!box || !taskId) return;
+  try {
+    const data = await api(`/api/tasks/${taskId}/repo-changes`);
+    if (!data.repo_id) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+    box.classList.remove("hidden");
+    const files = data.changed_files || [];
+    box.innerHTML = `
+      <div class="panel-head-row"><h3>仓库变更</h3><small>${escapeHtml(data.repo_name || "")}</small></div>
+      <p class="hint">${escapeHtml((data.root_path || "").slice(0, 120))}</p>
+      <ul class="hint" style="margin:8px 0;padding-left:18px">
+        ${files.length ? files.slice(0, 40).map((f) =>
+          `<li><code>${escapeHtml(f.status)}</code> ${escapeHtml(f.path)}</li>`
+        ).join("") : "<li>（工作区干净或非 git）</li>"}
+      </ul>
+      <button class="ghost tiny" type="button" id="repo-changes-refresh">刷新</button>`;
+    $("repo-changes-refresh")?.addEventListener("click", () => refreshTaskRepoChanges(taskId));
+  } catch {
+    box.classList.add("hidden");
+  }
 }
 
 function summarizeArgs(args) {
@@ -1121,6 +1254,12 @@ async function openTask(taskId) {
   if (activeTaskId !== taskId || openVersion !== taskOpenVersion) return;
   WorkspaceChat.reset(detail);
   $("chat-mode").value = detail.execution_mode || "auto";
+  if ($("chat-repo")) {
+    fillRepoSelect();
+    $("chat-repo").value = detail.repo_id || "";
+    $("chat-repo").disabled = true;
+  }
+  refreshTaskRepoChanges(taskId).catch(() => {});
   WorkspaceChat.state(statusText[detail.status] || detail.status);
   $("active-title").textContent = detail.name;
   $("active-meta").textContent = `${agentLabel(detail.agent)} · ${statusText[detail.status] || detail.status}`;
@@ -1194,6 +1333,7 @@ async function openTask(taskId) {
     if (activeTaskId !== taskId || openVersion !== taskOpenVersion) return;
     closeStream();
     loadTasks().catch(console.error);
+    refreshTaskRepoChanges(taskId).catch(() => {});
     api(`/api/tasks/${encodeURIComponent(taskId)}`).then(data => {
       if (activeTaskId === taskId) WorkspaceChat.update(data);
     }).catch(console.error);
@@ -1998,7 +2138,8 @@ $("launch-btn").addEventListener("click", async () => {
         name,
         description: $("goal-desc").value.trim(),
         execution_mode: $("execution-mode").value,
-        agent: $("goal-agent").value
+        agent: $("goal-agent").value,
+        repo_id: ($("goal-repo")?.value || "") || null,
       })
     });
     $("goal-name").value = "";
@@ -2089,11 +2230,45 @@ document.querySelectorAll(".ops-tabs .tab").forEach((btn) => {
 document.querySelectorAll(".memory-tabs .tab").forEach((btn) => {
   btn.addEventListener("click", () => {
     document.querySelectorAll(".memory-tabs .tab").forEach((t) => t.classList.toggle("active", t === btn));
-    ["notes", "sources"].forEach((name) => {
+    ["notes", "repos", "sources"].forEach((name) => {
       $("memory-" + name)?.classList.toggle("hidden", name !== btn.dataset.memory);
     });
     if (btn.dataset.memory === "sources") loadDataSources().catch(console.error);
+    if (btn.dataset.memory === "repos") loadLocalRepos().catch(console.error);
   });
+});
+
+function syncRepoSelects(fromId, toId) {
+  const from = $(fromId);
+  const to = $(toId);
+  if (!from || !to || to.disabled) return;
+  if (Array.from(to.options).some((o) => o.value === from.value)) to.value = from.value;
+}
+$("goal-repo")?.addEventListener("change", () => syncRepoSelects("goal-repo", "chat-repo"));
+$("chat-repo")?.addEventListener("change", () => syncRepoSelects("chat-repo", "goal-repo"));
+
+$("repo-add-btn")?.addEventListener("click", async () => {
+  const name = ($("repo-name")?.value || "").trim();
+  const root_path = ($("repo-path")?.value || "").trim();
+  if (!name || !root_path) {
+    alert("请填写名称与绝对路径");
+    return;
+  }
+  const ignoreRaw = ($("repo-ignore")?.value || "").trim();
+  const ignore = ignoreRaw ? ignoreRaw.split(/[,，]/).map((s) => s.trim()).filter(Boolean) : [];
+  try {
+    await api("/api/repos", {
+      method: "POST",
+      body: JSON.stringify({ name, root_path, ignore }),
+    });
+    if ($("repo-name")) $("repo-name").value = "";
+    if ($("repo-path")) $("repo-path").value = "";
+    if ($("repo-ignore")) $("repo-ignore").value = "";
+    await loadLocalRepos();
+    if (window.AWNotify?.toast) AWNotify.toast({ message: "仓库已登记", type: "success" });
+  } catch (e) {
+    alert(e.message || String(e));
+  }
 });
 
 document.querySelectorAll("#cron-presets [data-cron], #sft-presets [data-cron]").forEach((btn) => {
@@ -3524,6 +3699,14 @@ const ONBOARDING_STEPS = [
     },
   },
   {
+    title: "登记本地仓库（可选）",
+    html: "到「知识与记忆 → 本地仓库」登记本机项目路径。创建任务时选择该仓库，助手即可直接改真实代码（默认禁止 push）。",
+    action: () => {
+      switchView("memory");
+      document.querySelector('.memory-tabs .tab[data-memory="repos"]')?.click();
+    },
+  },
+  {
     title: "数据源或主机（可选）",
     html: "到「知识与记忆 → 数据源」添加只读库，或「运维监控 → 主机」登记 SSH 巡检。也可稍后配置。",
     action: () => switchView("memory"),
@@ -4043,6 +4226,7 @@ $("chat-composer").addEventListener("submit", async event => {
       const description = lines.slice(1).join("\n").trim();
       const task = await api("/api/tasks", {method:"POST", body:JSON.stringify({name:title,
         description, execution_mode:$("chat-mode").value,
+        repo_id: ($("chat-repo")?.value || "") || null,
         agent:$("goal-agent").value,
         image_urls, files})});
       openedId = task.id;
@@ -4201,6 +4385,7 @@ $("chat-images")?.addEventListener("change", async () => {
     }
     await loadSettingsInfo();
     await loadCatalog();
+    await loadLocalRepos().catch(() => {});
     await loadTasks();
     switchView("run");
     if (!$("welcome-panel").classList.contains("hidden")) {

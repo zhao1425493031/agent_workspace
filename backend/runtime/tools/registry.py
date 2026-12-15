@@ -58,22 +58,22 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "list_dir",
-        "description": "列出工作区沙箱目录中的文件。",
+        "description": "列出工作区目录（未绑定仓库=沙箱；已绑定=本地仓库，自动跳过 node_modules/.venv 等）。",
         "risk_level": "read",
         "parameters": {
             "type": "object",
-            "properties": {"path": {"type": "string", "description": "相对沙箱路径，默认 ."}},
+            "properties": {"path": {"type": "string", "description": "相对工作区路径，默认 ."}},
             "required": [],
         },
     },
     {
         "name": "read_file",
-        "description": "读取工作区沙箱中的文本文件。",
+        "description": "读取工作区文本文件（沙箱或已绑定的本地仓库）。",
         "risk_level": "read",
         "parameters": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "相对沙箱路径"},
+                "path": {"type": "string", "description": "相对工作区路径"},
                 "max_chars": {"type": "integer", "description": "最大字符数，默认 8000"},
             },
             "required": ["path"],
@@ -82,8 +82,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "write_file",
         "description": (
-            "写入工作区沙箱文件并登记为可下载产物。"
-            "页面请用 .html，样式 .css，脚本 .js/.py，说明才用 .md。高风险，可能需要审批。"
+            "写入工作区文件。未绑定仓库时写入沙箱并登记下载；"
+            "已绑定本地仓库时直接改磁盘上的项目文件（相对仓库根路径）。"
         ),
         "risk_level": "write",
         "parameters": {
@@ -91,7 +91,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "相对沙箱路径，如 pages/index.html、styles.css、notes/out.md",
+                    "description": "相对路径，如 src/main.py、README.md",
                 },
                 "content": {"type": "string", "description": "文件内容"},
             },
@@ -101,8 +101,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "run_shell",
         "description": (
-            "在工作区沙箱目录中执行命令（argv 模式，无 shell 插值）。"
-            "始终需要人工审批。用于查看文件、运行脚本等。"
+            "在工作区根目录执行命令（argv，无 shell 插值）。始终需审批。"
+            "绑定仓库后 cwd 为仓库根；git push/reset 等默认拦截。"
         ),
         "risk_level": "admin",
         "parameters": {
@@ -110,10 +110,29 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "properties": {
                 "command": {
                     "type": "string",
-                    "description": "命令行字符串，将按 shlex 拆成 argv，cwd 固定为沙箱根目录",
+                    "description": "命令行，如 git status / pytest -q",
                 },
             },
             "required": ["command"],
+        },
+    },
+    {
+        "name": "repo_status",
+        "description": "查看已绑定本地仓库的 git status 与变更摘要（只读）。未绑定仓库时返回提示。",
+        "risk_level": "read",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "repo_diff",
+        "description": "查看已绑定本地仓库的 git diff（可指定 path）。未绑定仓库时返回提示。",
+        "risk_level": "read",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "可选，相对仓库路径"},
+                "max_chars": {"type": "integer", "description": "最大字符数，默认 12000"},
+            },
+            "required": [],
         },
     },
     {
@@ -381,15 +400,23 @@ def tool_risk(name: str) -> str:
 
 
 def _sandbox_root() -> Path:
-    from backend.runtime.workspace_scope import scoped_root
+    """Effective work root: bound local repo or per-task sandbox."""
+    from backend.runtime.workspace_scope import active_work_root, in_repo_mode
+
     settings = get_settings()
-    root = scoped_root(Path(settings.workspace_sandbox_dir))
-    root.mkdir(parents=True, exist_ok=True)
+    root = active_work_root(Path(settings.workspace_sandbox_dir))
+    if not in_repo_mode():
+        root.mkdir(parents=True, exist_ok=True)
     return root.resolve()
 
 
 def _safe_path(relative: str) -> Path:
+    from backend.runtime.repo_workspace import safe_under_root
+    from backend.runtime.workspace_scope import in_repo_mode
+
     root = _sandbox_root()
+    if in_repo_mode():
+        return safe_under_root(root, relative or ".")
     candidate = (root / (relative or ".")).resolve()
     if root != candidate and root not in candidate.parents:
         raise ValueError("路径越出工作区沙箱")
@@ -482,16 +509,30 @@ async def _fetch_url(_task_id: str, args: dict[str, Any]) -> str:
 
 
 async def _list_dir(_task_id: str, args: dict[str, Any]) -> str:
+    from backend.runtime.repo_workspace import is_ignored_name
+    from backend.runtime.workspace_scope import in_repo_mode, repo_ignore
+
     path = _safe_path(str(args.get("path") or "."))
     if not path.exists():
         return "目录不存在"
     if not path.is_dir():
         return "不是目录"
+    root = _sandbox_root()
+    extra = list(repo_ignore.get()) if in_repo_mode() else []
     entries = []
-    for child in sorted(path.iterdir())[:200]:
+    for child in sorted(path.iterdir())[:300]:
+        if in_repo_mode() and is_ignored_name(child.name, extra):
+            continue
         kind = "dir" if child.is_dir() else "file"
-        entries.append(f"{kind}\t{child.relative_to(_sandbox_root())}")
-    return "\n".join(entries) or "(空目录)"
+        try:
+            rel = child.relative_to(root).as_posix()
+        except ValueError:
+            rel = child.name
+        entries.append(f"{kind}\t{rel}")
+        if len(entries) >= 200:
+            break
+    mode = "仓库" if in_repo_mode() else "沙箱"
+    return (f"[{mode}] " + ("\n".join(entries) if entries else "(空目录)"))
 
 
 async def _read_file(_task_id: str, args: dict[str, Any]) -> str:
@@ -504,6 +545,8 @@ async def _read_file(_task_id: str, args: dict[str, Any]) -> str:
 
 
 async def _write_file(task_id: str, args: dict[str, Any]) -> str:
+    from backend.runtime.workspace_scope import artifact_prefix, in_repo_mode, repo_id
+
     rel = str(args.get("path") or "").strip().replace("\\", "/")
     content = str(args.get("content") or "")
     if not rel:
@@ -512,10 +555,50 @@ async def _write_file(task_id: str, args: dict[str, Any]) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
     rel_posix = path.relative_to(_sandbox_root()).as_posix()
-    from backend.runtime.workspace_scope import artifact_prefix
+    if in_repo_mode():
+        try:
+            from backend.runtime.events import emit_event
+
+            await emit_event(
+                task_id,
+                "repo_write",
+                title=f"写入仓库文件 {rel_posix}",
+                content=f"{len(content)} chars",
+                payload={
+                    "path": rel_posix,
+                    "repo_id": repo_id.get() or "",
+                    "bytes": len(content.encode("utf-8")),
+                },
+                log_level="success",
+            )
+        except Exception:  # noqa: BLE001
+            pass
+        return f"已写入本地仓库文件：{rel_posix}（{len(content)} chars）"
     artifact_name = artifact_prefix.get() + rel_posix
     await save_artifact(task_id, artifact_name, content, guess_content_type(rel_posix))
     return f"已写入沙箱文件：{rel_posix}（{len(content)} chars）"
+
+
+async def _repo_status(_task_id: str, _args: dict[str, Any]) -> str:
+    from backend.runtime.workspace_scope import in_repo_mode
+
+    if not in_repo_mode():
+        return "当前任务未绑定本地仓库。请在创建任务时选择仓库，或先在「知识与记忆 → 本地仓库」登记。"
+    from backend.runtime.repo_git import git_status_text
+
+    return await git_status_text(_sandbox_root())
+
+
+async def _repo_diff(_task_id: str, args: dict[str, Any]) -> str:
+    from backend.runtime.workspace_scope import in_repo_mode
+
+    if not in_repo_mode():
+        return "当前任务未绑定本地仓库。"
+    from backend.runtime.repo_git import git_diff_text
+
+    path = str(args.get("path") or "").strip()
+    max_chars = max(500, min(int(args.get("max_chars") or 12000), 80000))
+    return await git_diff_text(_sandbox_root(), path=path, max_chars=max_chars)
 
 
 HANDLERS: dict[str, ToolHandler] = {
@@ -525,6 +608,8 @@ HANDLERS: dict[str, ToolHandler] = {
     "list_dir": _list_dir,
     "read_file": _read_file,
     "write_file": _write_file,
+    "repo_status": _repo_status,
+    "repo_diff": _repo_diff,
 }
 
 
@@ -662,11 +747,15 @@ async def execute_tool(
 
 
 def ensure_sandbox() -> None:
-    _sandbox_root()
-    readme = _sandbox_root() / "README.md"
-    if not readme.exists():
-        readme.write_text(
-            "# Agent Workspace Sandbox\n\nAgent 只能读写此目录内的文件。\n",
-            encoding="utf-8",
-        )
+    from backend.runtime.workspace_scope import in_repo_mode
+
+    root = _sandbox_root()
+    if not in_repo_mode():
+        readme = root / "README.md"
+        if not readme.exists():
+            readme.write_text(
+                "# Agent Workspace Sandbox\n\nAgent 只能读写此目录内的文件。"
+                "绑定本地仓库后将改为操作登记路径。\n",
+                encoding="utf-8",
+            )
     DATA_DIR.mkdir(parents=True, exist_ok=True)

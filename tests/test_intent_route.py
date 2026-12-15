@@ -9,6 +9,8 @@ def test_heuristic_route_mode():
     assert route_mode("你好", "auto") == "chat"
     assert route_mode("制作一个网页", "auto") == "task"
     assert route_mode("如何制作一个网页？", "auto") == "chat"
+    assert route_mode("帮我改仓库里的登录逻辑", "auto") == "task"
+    assert route_mode("对本仓库做一次 code review", "auto") == "task"
 
 
 @pytest.mark.asyncio

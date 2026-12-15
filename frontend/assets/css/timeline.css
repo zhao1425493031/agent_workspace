@@ -965,7 +965,12 @@ button.primary:hover,#chat-send:hover { background:#0d5f58; }
 .manage-stage .manage-wrap { width:96%;max-width:none;margin:0 auto;padding:28px 0 40px;box-sizing:border-box; }
 .manage-stage .col-head h2 { font-size:22px;font-weight:600;letter-spacing:-.02em;color:var(--text); }
 .manage-stage .eyebrow { color:var(--muted);font-size:11px;letter-spacing:.06em;text-transform:uppercase; }
-.execution-details,.tech-details,.session-panel > .collab-box { display:none; }
+/* Keep collab collapsed out of the chat column; activity lives in-thread (Cursor-like). */
+.tech-details,.session-panel > .collab-box { display:none; }
+.execution-details { display:none; }
+.activity-stack summary { cursor:pointer; user-select:none; }
+.activity-stack[open] > summary .disclosure { transform: rotate(180deg); }
+.activity-item summary { cursor:pointer; }
 .composer-zone .action-dock { padding:0;margin:0; }.composer-zone .approval-banner { display:none; }.composer-zone .hitl-box { display:none; }
 .jump-latest { position:absolute;bottom:12px;right:35px;width:30px;height:30px;z-index:3;border-radius:50%;background:#fff;border:1px solid #e2dced;box-shadow:0 2px 8px #4b3d6710;color:#a297b6; }
 .result-col { display:none; }

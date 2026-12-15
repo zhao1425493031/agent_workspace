@@ -310,13 +310,21 @@ def _runtime_now_context() -> str:
 async def run_llm_agent(task_id: str, agent_name: str, name: str, description: str,
                         *, child: bool = False) -> str:
     from backend.runtime.loop_v3 import run_turn
-    from backend.runtime.workspace_scope import workspace_scope, artifact_prefix, scope_name
+    from backend.runtime.workspace_scope import (
+        artifact_prefix,
+        repo_id,
+        repo_ignore,
+        repo_root,
+        scope_name,
+        workspace_scope,
+    )
     from backend.runtime.delivery import extract_embedded_files
     from backend.runtime.tools.registry import _write_file
     scope = scope_name(task_id)
     prefix = "subtasks/" + scope_name(name + description) + "/" if child else ""
     root_token = workspace_scope.set(scope + ("/" + prefix.rstrip("/") if prefix else ""))
     prefix_token = artifact_prefix.set(prefix)
+    repo_tokens = await _bind_task_repo(task_id)
     try:
         result = await run_turn(task_id, agent_name, name, description, child=child)
         if child:
@@ -324,8 +332,53 @@ async def run_llm_agent(task_id: str, agent_name: str, name: str, description: s
                 await _write_file(task_id, {"path": file_name, "content": body})
         return result
     finally:
+        for tok, var in repo_tokens:
+            var.reset(tok)
         artifact_prefix.reset(prefix_token)
         workspace_scope.reset(root_token)
+
+
+async def _bind_task_repo(task_id: str) -> list:
+    """Bind ContextVars for local repo if task.repo_id is set."""
+    from backend.db.session import session_scope
+    from backend.models.repos import LocalRepo
+    from backend.models.task import Task
+    from backend.runtime.repo_workspace import parse_ignore_json, validate_repo_root
+    from backend.runtime.workspace_scope import repo_id, repo_ignore, repo_root
+
+    tokens: list = []
+    try:
+        async with session_scope() as session:
+            task = await session.get(Task, task_id)
+            rid = getattr(task, "repo_id", None) if task else None
+            if not rid:
+                return tokens
+            row = await session.get(LocalRepo, rid)
+            if row is None or not row.enabled:
+                return tokens
+            root = validate_repo_root(row.root_path)
+            tokens.append((repo_root.set(str(root)), repo_root))
+            tokens.append((repo_id.set(row.id), repo_id))
+            tokens.append(
+                (repo_ignore.set(tuple(parse_ignore_json(row.ignore_json))), repo_ignore)
+            )
+            await _emit(
+                task_id,
+                "status",
+                "已绑定本地仓库",
+                f"{row.name} → {root}",
+                agent="",
+                payload={"repo_id": row.id, "root": str(root)},
+                log_level="info",
+            )
+    except Exception:  # noqa: BLE001
+        for tok, var in tokens:
+            try:
+                var.reset(tok)
+            except Exception:  # noqa: BLE001
+                pass
+        return []
+    return tokens
 
 
 async def run_agent(task_id: str, agent: str, name: str, description: str) -> str:

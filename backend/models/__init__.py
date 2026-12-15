@@ -9,6 +9,7 @@ from backend.models.runtime import Approval, Artifact, TaskEvent
 from backend.models.schedule import Schedule
 from backend.models.task import Task, TaskLog
 from backend.models.user import User, UserSession
+from backend.models.repos import LocalRepo
 from backend.models.workspace import DeployRelease, HostProbeHistory, Workspace, WorkspaceMember
 
 __all__ = [
@@ -21,6 +22,7 @@ __all__ = [
     "DeployRelease",
     "HostProbeHistory",
     "HostTarget",
+    "LocalRepo",
     "MediaJob",
     "ModelConfig",
     "Schedule",
