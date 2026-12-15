@@ -2862,31 +2862,116 @@ async function loadHosts() {
   }
 }
 
+function formatCount(n) {
+  const v = Number(n) || 0;
+  if (v >= 1e6) return `${(v / 1e6).toFixed(v >= 1e7 ? 0 : 1)}M`;
+  if (v >= 1e4) return v.toLocaleString("en-US");
+  return String(v);
+}
+
+function aiBarPct(value, max) {
+  if (!max) return 0;
+  return Math.max(4, Math.round((Number(value) || 0) / max * 100));
+}
+
+function renderAiRow({ name, chips, barPct, tone }) {
+  return `
+    <div class="ai-row ${tone || ""}">
+      <div class="ai-row-top">
+        <b>${escapeHtml(name)}</b>
+        <div class="ai-chips">${chips}</div>
+      </div>
+      <div class="ai-bar" aria-hidden="true"><i style="width:${barPct}%"></i></div>
+    </div>`;
+}
+
+function aiChip(label, value, tone) {
+  return `<span class="ai-chip ${tone || ""}">${escapeHtml(label)} <em>${formatCount(value)}</em></span>`;
+}
+
 async function loadAiMonitor() {
   if (!$("ai-totals")) return;
   const data = await api("/api/ai-monitor");
   const t = data.totals || {};
+  const prompt = t.prompt_tokens || 0;
+  const completion = t.completion_tokens || 0;
+  const tokens = prompt + completion;
+  const fails = t.tool_fail || 0;
+  const toolCalls = t.tool_calls || 0;
+  const failRate = toolCalls ? Math.round((fails / toolCalls) * 100) : 0;
+
   $("ai-totals").innerHTML = `
-    <div><span>模型调用</span><b>${t.llm_calls || 0}</b></div>
-    <div><span>Token</span><b>${(t.prompt_tokens || 0) + (t.completion_tokens || 0)}</b></div>
-    <div><span>工具调用</span><b>${t.tool_calls || 0}</b></div>
-    <div><span>工具失败</span><b>${t.tool_fail || 0}</b></div>
-    <div><span>助手回合</span><b>${t.agent_turns || 0}</b></div>`;
-  $("ai-agents").innerHTML = (data.agents || []).map((a) => `
-    <div class="manage-item"><div>
-      <b>${escapeHtml(a.name)}</b>
-      <small>回合 ${a.turns || 0} · 工具 ${a.tool_calls || 0} · 失败 ${a.tool_fail || 0}</small>
-    </div></div>`).join("") || '<div class="empty">暂无助手用量</div>';
-  $("ai-tools").innerHTML = (data.tools || []).map((a) => `
-    <div class="manage-item"><div>
-      <b>${escapeHtml(a.name)}</b>
-      <small>调用 ${a.calls || 0} · 失败 ${a.fail || 0}</small>
-    </div></div>`).join("") || '<div class="empty">暂无工具用量</div>';
-  $("ai-recent").innerHTML = (data.recent_by_agent || []).map((a) => `
-    <div class="manage-item"><div>
-      <b>${escapeHtml(a.name)}</b>
-      <small>完成 ${a.completed || 0} · 失败 ${a.failed || 0} · 进行中 ${a.running || 0}</small>
-    </div></div>`).join("") || '<div class="empty">暂无近期任务</div>';
+    <div class="ai-kpi">
+      <span class="ai-kpi-label">模型调用</span>
+      <b>${formatCount(t.llm_calls || 0)}</b>
+      <small>LLM 请求次数</small>
+    </div>
+    <div class="ai-kpi">
+      <span class="ai-kpi-label">Token</span>
+      <b>${formatCount(tokens)}</b>
+      <small>输入 ${formatCount(prompt)} · 输出 ${formatCount(completion)}</small>
+    </div>
+    <div class="ai-kpi">
+      <span class="ai-kpi-label">工具调用</span>
+      <b>${formatCount(toolCalls)}</b>
+      <small>进程内累计</small>
+    </div>
+    <div class="ai-kpi ${fails ? "tone-danger" : "tone-ok"}">
+      <span class="ai-kpi-label">工具失败</span>
+      <b>${formatCount(fails)}</b>
+      <small>${fails ? `失败率 ${failRate}%` : "全部成功"}</small>
+    </div>
+    <div class="ai-kpi">
+      <span class="ai-kpi-label">助手回合</span>
+      <b>${formatCount(t.agent_turns || 0)}</b>
+      <small>Agent 轮次</small>
+    </div>`;
+
+  const agents = data.agents || [];
+  const tools = data.tools || [];
+  const recent = data.recent_by_agent || [];
+  const maxTurns = Math.max(0, ...agents.map((a) => a.turns || 0));
+  const maxCalls = Math.max(0, ...tools.map((a) => a.calls || 0));
+  const maxRecent = Math.max(0, ...recent.map((a) => (a.completed || 0) + (a.failed || 0) + (a.running || 0)));
+
+  if ($("ai-agents-count")) $("ai-agents-count").textContent = agents.length ? `${agents.length}` : "";
+  if ($("ai-tools-count")) $("ai-tools-count").textContent = tools.length ? `${tools.length}` : "";
+  if ($("ai-recent-count")) $("ai-recent-count").textContent = recent.length ? `${recent.length}` : "";
+
+  $("ai-agents").innerHTML = agents.map((a) => renderAiRow({
+    name: a.name,
+    tone: (a.tool_fail || 0) > 0 ? "has-fail" : "",
+    barPct: aiBarPct(a.turns || 0, maxTurns),
+    chips: [
+      aiChip("回合", a.turns || 0),
+      aiChip("工具", a.tool_calls || 0),
+      aiChip("失败", a.tool_fail || 0, (a.tool_fail || 0) > 0 ? "bad" : "ok"),
+    ].join(""),
+  })).join("") || '<div class="empty">暂无助手用量</div>';
+
+  $("ai-tools").innerHTML = tools.map((a) => renderAiRow({
+    name: a.name,
+    tone: (a.fail || 0) > 0 ? "has-fail" : "",
+    barPct: aiBarPct(a.calls || 0, maxCalls),
+    chips: [
+      aiChip("调用", a.calls || 0),
+      aiChip("失败", a.fail || 0, (a.fail || 0) > 0 ? "bad" : "ok"),
+    ].join(""),
+  })).join("") || '<div class="empty">暂无工具用量</div>';
+
+  $("ai-recent").innerHTML = recent.map((a) => {
+    const total = (a.completed || 0) + (a.failed || 0) + (a.running || 0);
+    return renderAiRow({
+      name: a.name,
+      tone: (a.failed || 0) > 0 ? "has-fail" : ((a.running || 0) > 0 ? "is-running" : ""),
+      barPct: aiBarPct(total, maxRecent),
+      chips: [
+        aiChip("完成", a.completed || 0, "ok"),
+        aiChip("失败", a.failed || 0, (a.failed || 0) > 0 ? "bad" : ""),
+        aiChip("进行中", a.running || 0, (a.running || 0) > 0 ? "run" : ""),
+      ].join(""),
+    });
+  }).join("") || '<div class="empty">暂无近期任务</div>';
 }
 
 function openUserDialog(user) {

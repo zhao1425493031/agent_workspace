@@ -7,10 +7,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/assets/css/app.css?v=3.3.14">
-  <link rel="stylesheet" href="/assets/css/workspace.css?v=3.3.14">
-  <link rel="stylesheet" href="/assets/css/timeline.css?v=3.3.14">
-  <link rel="stylesheet" href="/assets/css/notify.css?v=3.3.14">
+  <link rel="stylesheet" href="/assets/css/app.css?v=3.3.16">
+  <link rel="stylesheet" href="/assets/css/workspace.css?v=3.3.16">
+  <link rel="stylesheet" href="/assets/css/timeline.css?v=3.3.16">
+  <link rel="stylesheet" href="/assets/css/notify.css?v=3.3.16">
 </head>
 <body>
   <div id="login-layer" class="login-layer hidden" inert>
@@ -376,22 +376,36 @@
         </div>
 
         <div id="ops-ai" class="ops-pane hidden">
-          <div class="panel" style="margin-bottom:12px">
-            <h3>进程内 AI 用量</h3>
-            <div id="ai-totals" class="kv"></div>
-          </div>
-          <div class="ops-grid">
-            <div class="panel">
-              <h3>按助手</h3>
-              <div id="ai-agents" class="manage-list tight"></div>
+          <div class="ai-monitor">
+            <div class="ai-monitor-head">
+              <div>
+                <h3>进程内 AI 用量</h3>
+                <p class="hint">当前进程累计 · 重启后清零</p>
+              </div>
             </div>
-            <div class="panel">
-              <h3>按工具</h3>
-              <div id="ai-tools" class="manage-list tight"></div>
-            </div>
-            <div class="panel grow">
-              <h3>近期任务按助手</h3>
-              <div id="ai-recent" class="manage-list tight"></div>
+            <div id="ai-totals" class="ai-kpi-grid"></div>
+            <div class="ops-grid ai-ops-grid">
+              <div class="panel ai-panel">
+                <div class="col-head tight">
+                  <h3>按助手</h3>
+                  <span class="ai-panel-count" id="ai-agents-count"></span>
+                </div>
+                <div id="ai-agents" class="ai-list"></div>
+              </div>
+              <div class="panel ai-panel">
+                <div class="col-head tight">
+                  <h3>按工具</h3>
+                  <span class="ai-panel-count" id="ai-tools-count"></span>
+                </div>
+                <div id="ai-tools" class="ai-list"></div>
+              </div>
+              <div class="panel ai-panel grow">
+                <div class="col-head tight">
+                  <h3>近期任务按助手</h3>
+                  <span class="ai-panel-count" id="ai-recent-count"></span>
+                </div>
+                <div id="ai-recent" class="ai-list"></div>
+              </div>
             </div>
           </div>
         </div>
@@ -728,6 +742,6 @@
   <script src="/assets/js/modules/paged-list.js?v=3.3.2"></script>
   <script src="/assets/js/modules/settings-view.js?v=3.3.2"></script>
   <script src="/assets/js/modules/ui-notify.js?v=3.3.14"></script>
-  <script src="/assets/js/app.js?v=3.3.15"></script>
+  <script src="/assets/js/app.js?v=3.3.16"></script>
 </body>
 </html>
