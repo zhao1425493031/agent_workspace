@@ -362,9 +362,121 @@ function showSession() {
 function fillAgentSelect() {
   const enabled = agents.filter((a) => a.enabled);
   const preferred = enabled.find((a) => a.name === "Orchestrator") || enabled[0];
-  $("goal-agent").innerHTML = enabled.map((a) =>
+  const sel = $("goal-agent");
+  if (!sel) return;
+  sel.innerHTML = enabled.map((a) =>
     `<option value="${escapeHtml(a.name)}" ${preferred && a.name === preferred.name ? "selected" : ""}>${escapeHtml(agentLabel(a.name))}</option>`
   ).join("");
+  if (!sel.dataset.bindHintBound) {
+    sel.dataset.bindHintBound = "1";
+    sel.addEventListener("change", updateAgentBindingHint);
+  }
+  updateAgentBindingHint();
+}
+
+function formatSkillLine(skillIds) {
+  const ids = Array.isArray(skillIds) ? skillIds.filter(Boolean) : [];
+  if (!ids.length) return { text: "技能：全部（未收窄）", warn: true };
+  return { text: `技能：${ids.join("、")}`, warn: false };
+}
+
+function formatToolLine(toolAllowlist) {
+  const toolsList = Array.isArray(toolAllowlist) ? toolAllowlist.filter(Boolean) : [];
+  if (!toolsList.length) return { text: "工具：全部启用工具", warn: true };
+  const shown = toolsList.slice(0, 6).join(", ");
+  const more = toolsList.length > 6 ? ` 等 ${toolsList.length} 个` : "";
+  return { text: `工具：${shown}${more}`, warn: false };
+}
+
+const PACK_VISUALS = {
+  "data-query": { mark: "数", tone: "#0f766e", bg: "#e6f4f2" },
+  "infra-watch": { mark: "巡", tone: "#1d4ed8", bg: "#e8effc" },
+  "video-edit": { mark: "剪", tone: "#9a3412", bg: "#fceee6" },
+  "video-gen": { mark: "影", tone: "#7c3aed", bg: "#f3eefc" },
+  "web-ship": { mark: "站", tone: "#0369a1", bg: "#e7f3fa" },
+};
+
+function packVisual(packId) {
+  return PACK_VISUALS[packId] || { mark: "包", tone: "#0f766e", bg: "#e6f4f2" };
+}
+
+function statusPill(kind, label) {
+  return `<span class="status-pill ${kind}">${escapeHtml(label)}</span>`;
+}
+
+function metaChip(label, value) {
+  return `<span class="meta-chip">${escapeHtml(label)} <em>${escapeHtml(value)}</em></span>`;
+}
+
+function richAvatar(mark, tone, bg) {
+  return `<div class="rich-avatar" style="--avatar-fg:${tone};--avatar-bg:${bg}">${escapeHtml(mark)}</div>`;
+}
+
+function richDetail(label, value, { mono = false } = {}) {
+  const text = value == null || value === "" ? "—" : String(value);
+  return `<div class="rich-detail${mono ? " mono" : ""}"><span>${escapeHtml(label)}</span><b title="${escapeHtml(text)}">${escapeHtml(text)}</b></div>`;
+}
+
+function richEmpty(title, hint) {
+  return `<div class="rich-empty"><b>${escapeHtml(title)}</b><small>${escapeHtml(hint || "")}</small></div>`;
+}
+
+function shortText(value, max = 48) {
+  const text = String(value || "");
+  if (text.length <= max) return text;
+  return `${text.slice(0, Math.max(8, max - 1))}…`;
+}
+
+function riskTone(level) {
+  const v = String(level || "").toLowerCase();
+  if (v === "write" || v === "exec" || v === "high") return "warn";
+  if (v === "danger" || v === "critical") return "bad";
+  return "muted";
+}
+
+function auditActionTone(action) {
+  const a = String(action || "").toLowerCase();
+  if (a.includes("delete") || a.includes("disable") || a.includes("fail")) return "bad";
+  if (a.includes("create") || a.includes("install") || a.includes("enable")) return "ok";
+  if (a.includes("update") || a.includes("patch") || a.includes("decide")) return "info";
+  return "muted";
+}
+
+function updateAgentBindingHint() {
+  const hint = $("agent-binding-hint");
+  const sel = $("goal-agent");
+  if (!hint || !sel) return;
+  const agent = agents.find((a) => a.name === sel.value);
+  if (!agent) {
+    hint.hidden = true;
+    hint.textContent = "";
+    return;
+  }
+  const skill = formatSkillLine(agent.skill_ids);
+  const tool = formatToolLine(agent.tool_allowlist);
+  const pack = agent.pack_id ? ` · 来自 ${agent.pack_id}` : "";
+  hint.textContent = `${skill.text} · ${tool.text}${pack}`;
+  hint.classList.toggle("warn", skill.warn || tool.warn);
+  hint.hidden = false;
+}
+
+function switchCapabilityTab(name) {
+  const tabs = document.querySelectorAll("#capability-tabs .tab");
+  if (!tabs.length) return;
+  tabs.forEach((t) => t.classList.toggle("active", t.dataset.cap === name));
+  ["packs", "agents", "skills", "tools"].forEach((id) => {
+    const pane = $("cap-" + id);
+    if (pane) pane.classList.toggle("hidden", id !== name);
+  });
+}
+
+function agentsUsingSkill(skillId) {
+  const id = String(skillId || "").toLowerCase();
+  const explicit = (agents || []).filter((a) =>
+    (a.skill_ids || []).some((s) => String(s).toLowerCase() === id)
+  );
+  const unbound = (agents || []).filter((a) => !(a.skill_ids || []).length);
+  return { explicit, unbound };
 }
 
 function fillModelSelect(selected) {
@@ -1138,6 +1250,24 @@ async function loadCatalog() {
   renderAgents();
   renderTools();
   renderModels();
+  // Skill「被谁使用」依赖 agents，目录刷新后同步重绘
+  if (skills?.length && $("skills-list")) {
+    loadSkills().catch(console.error);
+  }
+}
+
+function renderSkillUsageLine(skillId) {
+  const { explicit, unbound } = agentsUsingSkill(skillId);
+  if (explicit.length) {
+    const links = explicit.map((a) =>
+      `<span class="bind-tag"><button type="button" data-goto-agent="${escapeHtml(a.id)}">${escapeHtml(agentLabel(a.name))}</button></span>`
+    ).join("");
+    return `<div class="bind-tags"><span class="bind-line">被助手使用：</span>${links}</div>`;
+  }
+  if (unbound.length) {
+    return `<small class="bind-line warn">暂无显式绑定 · ${unbound.length} 个未收窄助手会注入全部技能</small>`;
+  }
+  return `<small class="bind-line">暂无助手绑定</small>`;
 }
 
 async function loadSkills() {
@@ -1146,25 +1276,56 @@ async function loadSkills() {
   } catch {
     skills = [];
   }
+  const emptyMsg = "暂无技能。先安装能力包，或在 skills/ 目录添加 SKILL.md。";
+  const renderSkillCard = (s) => {
+    const { explicit } = agentsUsingSkill(s.id);
+    const mark = (s.name || s.id || "技").slice(0, 1).toUpperCase();
+    return `
+      <div class="rich-item" style="--item-accent:#b45309">
+        <div class="rich-item-top">
+          <div class="rich-item-main">
+            ${richAvatar(mark, "#b45309", "#f8efe3")}
+            <div class="rich-body">
+              <div class="rich-title-row">
+                <b>${escapeHtml(s.name)}</b>
+                ${statusPill(explicit.length ? "ok" : "warn", explicit.length ? `${explicit.length} 助手绑定` : "未显式绑定")}
+              </div>
+              <span class="rich-desc">${escapeHtml(s.summary || "流程说明（SKILL.md）")}</span>
+              ${renderSkillUsageLine(s.id)}
+            </div>
+          </div>
+        </div>
+        <div class="rich-details">
+          ${richDetail("目录 ID", s.id || "—", { mono: true })}
+          ${richDetail("显式绑定", explicit.length ? explicit.map((a) => agentLabel(a.name)).join("、") : "无")}
+        </div>
+      </div>`;
+  };
   if (!window.AWPagedList) {
-    $("skills-list").innerHTML = skills.map((s) => `
-      <div class="manage-item"><div><b>${escapeHtml(s.name)}</b><small>${escapeHtml(s.summary || s.id)}</small></div></div>
-    `).join("") || '<div class="empty">暂无技能包。可在 skills/ 目录添加 SKILL.md。</div>';
+    $("skills-list").innerHTML = skills.map(renderSkillCard).join("") || `<div class="empty">${emptyMsg}</div>`;
+    bindSkillUsageActions($("skills-list"));
     return;
   }
   window.AWPagedList.set("skills-list", skills, {
     placeholder: "检索技能…",
-    empty: "暂无技能包。可在 skills/ 目录添加 SKILL.md。",
+    empty: emptyMsg,
     filter: (s, q) => `${s.name} ${s.summary || ""} ${s.id || ""}`.toLowerCase().includes(q),
     renderItems: (rows, el) => {
-      el.innerHTML = rows.map((s) => `
-        <div class="manage-item">
-          <div>
-            <b>${escapeHtml(s.name)}</b>
-            <small>${escapeHtml(s.summary || s.id)}</small>
-          </div>
-        </div>`).join("");
+      el.innerHTML = rows.map(renderSkillCard).join("");
     },
+    bind: (el) => bindSkillUsageActions(el),
+  });
+}
+
+function bindSkillUsageActions(root) {
+  if (!root) return;
+  root.querySelectorAll("[data-goto-agent]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const agent = agents.find((a) => a.id === btn.dataset.gotoAgent);
+      if (!agent) return;
+      switchCapabilityTab("agents");
+      openAgentDialog(agent);
+    });
   });
 }
 
@@ -1188,37 +1349,79 @@ async function loadPacks() {
       rows.push({ ...p, available: false });
     }
   }
+  const summary = $("packs-summary");
+  if (summary) {
+    const installedCount = rows.filter((p) => installedMap[p.pack_id]).length;
+    const enabledCount = rows.filter((p) => installedMap[p.pack_id]?.enabled !== false && installedMap[p.pack_id]).length;
+    summary.hidden = !rows.length;
+    summary.innerHTML = `
+      <span class="summary-chip">全部 <strong>${rows.length}</strong></span>
+      <span class="summary-chip">已安装 <strong>${installedCount}</strong></span>
+      <span class="summary-chip">已启用 <strong>${enabledCount}</strong></span>`;
+  }
   if (!rows.length) {
-    el.innerHTML = '<div class="empty">packs/ 下暂无能力包。</div>';
+    el.innerHTML = `
+      <div class="empty">
+        暂无能力包。把内置包放到 packs/ 后刷新，或点击右上角「安装全部内置包」。
+      </div>`;
     return;
   }
   el.innerHTML = rows.map((p) => {
     const installed = !!installedMap[p.pack_id];
     const enabled = installed ? installedMap[p.pack_id].enabled !== false : false;
+    const agentNames = (p.agents || []).map((n) => agentLabel(n));
+    const skillNames = p.skills || [];
+    const toolNames = p.tools || [];
+    const visual = packVisual(p.pack_id);
+    const pill = !installed
+      ? statusPill("muted", "未安装")
+      : enabled
+        ? statusPill("ok", "已启用")
+        : statusPill("warn", "已禁用");
     return `
-      <div class="manage-item">
-        <div>
-          <b>${escapeHtml(p.name || p.pack_id)}</b>
-          <small>${escapeHtml(p.pack_id)} · v${escapeHtml(p.version || "?")} · ${installed ? (enabled ? "已启用" : "已禁用") : "未安装"}</small>
-          <small>${escapeHtml(p.description || "")}</small>
+      <div class="rich-item" style="--item-accent:${visual.tone}">
+        <div class="rich-item-top">
+          <div class="rich-item-main">
+            ${richAvatar(visual.mark, visual.tone, visual.bg)}
+            <div class="rich-body">
+              <div class="rich-title-row">
+                <b>${escapeHtml(p.name || p.pack_id)}</b>
+                ${pill}
+                <span class="status-pill muted">v${escapeHtml(p.version || "?")}</span>
+              </div>
+              <span class="rich-desc">${escapeHtml(p.description || "")}</span>
+            </div>
+          </div>
+          <div class="rich-actions">
+            ${installed
+              ? `<button class="ghost tiny" data-pack-toggle="${escapeHtml(p.pack_id)}" data-enabled="${enabled ? "0" : "1"}" type="button">${enabled ? "禁用" : "启用"}</button>
+                 <button class="ghost tiny" data-pack-goto-agents="${escapeHtml(p.pack_id)}" type="button">查看助手</button>
+                 <button class="ghost tiny" data-pack-install="${escapeHtml(p.pack_id)}" type="button">重装</button>`
+              : `<button class="primary tiny" data-pack-install="${escapeHtml(p.pack_id)}" type="button">安装</button>`}
+          </div>
         </div>
-        <div class="row-actions">
-          ${installed
-            ? `<button class="ghost tiny" data-pack-toggle="${escapeHtml(p.pack_id)}" data-enabled="${enabled ? "0" : "1"}" type="button">${enabled ? "禁用" : "启用"}</button>`
-            : `<button class="primary tiny" data-pack-install="${escapeHtml(p.pack_id)}" type="button">安装</button>`}
-          ${installed ? `<button class="ghost tiny" data-pack-install="${escapeHtml(p.pack_id)}" type="button">重装</button>` : ""}
+        <div class="rich-details">
+          ${richDetail("包 ID", p.pack_id, { mono: true })}
+          ${richDetail("助手", agentNames.length ? agentNames.join("、") : "—")}
+          ${richDetail("技能", skillNames.length ? skillNames.join("、") : "—")}
+          ${richDetail("工具", toolNames.length ? `${toolNames.length} 个` : "—")}
         </div>
       </div>`;
   }).join("");
   el.querySelectorAll("[data-pack-install]").forEach((btn) => {
     btn.addEventListener("click", async () => {
-      await api("/api/packs/install", {
+      const result = await api("/api/packs/install", {
         method: "POST",
         body: JSON.stringify({ pack_id: btn.dataset.packInstall, force: true }),
       });
       await loadPacks();
       await loadCatalog();
       await loadSkills();
+      const names = (result?.agents || []).map((n) => agentLabel(n)).filter(Boolean);
+      const msg = names.length
+        ? `已安装 ${result.pack_id || ""}，可用助手：${names.join("、")}`
+        : `已安装 ${result?.pack_id || btn.dataset.packInstall}`;
+      if (window.AWNotify?.toast) AWNotify.toast({ message: msg, type: "success" });
     });
   });
   el.querySelectorAll("[data-pack-toggle]").forEach((btn) => {
@@ -1231,27 +1434,67 @@ async function loadPacks() {
       await loadCatalog();
     });
   });
+  el.querySelectorAll("[data-pack-goto-agents]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      switchCapabilityTab("agents");
+      const packId = btn.dataset.packGotoAgents;
+      const first = agents.find((a) => a.pack_id === packId);
+      if (first) openAgentDialog(first);
+    });
+  });
 }
 
 function renderAgents() {
   if (!window.AWPagedList) return;
   window.AWPagedList.set("agent-manage-list", agents, {
     placeholder: "检索助手…",
-    empty: "暂无助手",
-    filter: (agent, q) => `${agentLabel(agent.name)} ${agent.description || ""} ${(agent.tool_allowlist || []).join(" ")}`.toLowerCase().includes(q),
+    empty: "暂无助手。先到「能力包」安装内置包，或点右上角新建。",
+    filter: (agent, q) => {
+      const hay = [
+        agentLabel(agent.name),
+        agent.description || "",
+        agent.pack_id || "",
+        ...(agent.tool_allowlist || []),
+        ...(agent.skill_ids || []),
+      ].join(" ").toLowerCase();
+      return hay.includes(q);
+    },
     renderItems: (rows, el) => {
-      el.innerHTML = rows.map((agent) => `
-        <div class="manage-item">
-          <div>
-            <b>${escapeHtml(agentLabel(agent.name))}</b>
-            <small>${escapeHtml(agent.description || "")}</small>
-            <small>工具：${(agent.tool_allowlist || []).join(", ") || "全部启用工具"}</small>
+      el.innerHTML = rows.map((agent) => {
+        const skill = formatSkillLine(agent.skill_ids);
+        const tool = formatToolLine(agent.tool_allowlist);
+        const label = agentLabel(agent.name);
+        const mark = String(label || "助").slice(0, 1);
+        const visual = agent.pack_id ? packVisual(agent.pack_id) : { mark, tone: "#2563eb", bg: "#e8effc" };
+        const skills = Array.isArray(agent.skill_ids) ? agent.skill_ids.filter(Boolean) : [];
+        const toolsList = Array.isArray(agent.tool_allowlist) ? agent.tool_allowlist.filter(Boolean) : [];
+        return `
+        <div class="rich-item" style="--item-accent:${visual.tone}">
+          <div class="rich-item-top">
+            <div class="rich-item-main">
+              ${richAvatar(visual.mark || mark, visual.tone, visual.bg)}
+              <div class="rich-body">
+                <div class="rich-title-row">
+                  <b>${escapeHtml(label)}</b>
+                  ${agent.enabled ? statusPill("ok", "启用") : statusPill("muted", "停用")}
+                  ${agent.pack_id ? statusPill("info", agent.pack_id) : statusPill("muted", "自定义")}
+                </div>
+                <span class="rich-desc">${escapeHtml(agent.description || "无简介")}</span>
+                ${skill.warn || tool.warn ? `<small class="bind-line warn">建议收窄技能/工具白名单，避免权限过大</small>` : ""}
+              </div>
+            </div>
+            <div class="rich-actions manage-actions">
+              <button class="ghost tiny" data-edit-agent="${escapeHtml(agent.id)}">编辑</button>
+              <button class="ghost tiny danger" data-del-agent="${escapeHtml(agent.id)}">删除</button>
+            </div>
           </div>
-          <div class="manage-actions">
-            <button class="ghost" data-edit-agent="${escapeHtml(agent.id)}">编辑</button>
-            <button class="ghost danger" data-del-agent="${escapeHtml(agent.id)}">删除</button>
+          <div class="rich-details">
+            ${richDetail("技能", skills.length ? skills.join("、") : "全部（未收窄）")}
+            ${richDetail("工具", toolsList.length ? `${toolsList.slice(0, 4).join(", ")}${toolsList.length > 4 ? ` 等${toolsList.length}个` : ""}` : "全部启用工具")}
+            ${richDetail("来源", agent.pack_id ? `${agent.pack_id} 能力包` : "自定义")}
           </div>
-        </div>`).join("");
+        </div>`;
+      }).join("");
     },
     bind: (el) => {
       el.querySelectorAll("[data-edit-agent]").forEach((btn) => {
@@ -1275,18 +1518,36 @@ function renderTools() {
     empty: "暂无工具",
     filter: (tool, q) => `${toolLabel(tool.name)} ${tool.description || ""} ${tool.kind || ""} ${tool.risk_level || ""}`.toLowerCase().includes(q),
     renderItems: (rows, el) => {
-      el.innerHTML = rows.map((tool) => `
-        <div class="manage-item">
-          <div>
-            <b>${escapeHtml(toolLabel(tool.name))}</b>
-            <small>${escapeHtml(tool.description || "")}</small>
-            <small>${escapeHtml(tool.kind)} · ${escapeHtml(tool.risk_level)} · ${tool.enabled ? "启用" : "停用"}</small>
+      el.innerHTML = rows.map((tool) => {
+        const label = toolLabel(tool.name);
+        const mark = String(label || "工").slice(0, 1);
+        const risk = riskTone(tool.risk_level);
+        return `
+        <div class="rich-item" style="--item-accent:${risk === "warn" ? "#b45309" : risk === "bad" ? "#b91c1c" : "#64748b"}">
+          <div class="rich-item-top">
+            <div class="rich-item-main">
+              ${richAvatar(mark, risk === "warn" ? "#b45309" : "#475569", risk === "warn" ? "#f8efe3" : "#eef1f4")}
+              <div class="rich-body">
+                <div class="rich-title-row">
+                  <b>${escapeHtml(label)}</b>
+                  ${tool.enabled ? statusPill("ok", "启用") : statusPill("muted", "停用")}
+                  ${statusPill(risk, tool.risk_level || "read")}
+                </div>
+                <span class="rich-desc">${escapeHtml(tool.description || "")}</span>
+              </div>
+            </div>
+            <div class="rich-actions manage-actions">
+              <button class="ghost tiny" data-edit-tool="${escapeHtml(tool.id)}">编辑</button>
+              <button class="ghost tiny danger" data-del-tool="${escapeHtml(tool.id)}">删除</button>
+            </div>
           </div>
-          <div class="manage-actions">
-            <button class="ghost" data-edit-tool="${escapeHtml(tool.id)}">编辑</button>
-            <button class="ghost danger" data-del-tool="${escapeHtml(tool.id)}">删除</button>
+          <div class="rich-details">
+            ${richDetail("工具名", tool.name, { mono: true })}
+            ${richDetail("类型", tool.kind || "builtin")}
+            ${richDetail("风险", tool.risk_level || "read")}
           </div>
-        </div>`).join("");
+        </div>`;
+      }).join("");
     },
     bind: (el) => {
       el.querySelectorAll("[data-edit-tool]").forEach((btn) => {
@@ -1310,18 +1571,36 @@ function renderModels() {
     empty: "添加模型服务后即可开始真实处理",
     filter: (model, q) => `${model.name} ${model.base_url || ""} ${model.model_name || ""}`.toLowerCase().includes(q),
     renderItems: (rows, el) => {
-      el.innerHTML = rows.map((model) => `
-        <div class="manage-item">
-          <div>
-            <b>${escapeHtml(model.name)} ${model.is_default ? "· 默认" : ""}</b>
-            <small>${escapeHtml(model.base_url)} · ${escapeHtml(model.model_name)}</small>
-            <small>${model.has_api_key ? escapeHtml(model.api_key_masked) : "未设置 Key"}</small>
+      el.innerHTML = rows.map((model) => {
+        const mark = String(model.name || "M").slice(0, 1).toUpperCase();
+        return `
+        <div class="rich-item" style="--item-accent:#0f766e">
+          <div class="rich-item-top">
+            <div class="rich-item-main">
+              ${richAvatar(mark, "#0f766e", "#e6f4f2")}
+              <div class="rich-body">
+                <div class="rich-title-row">
+                  <b>${escapeHtml(model.name)}</b>
+                  ${model.is_default ? statusPill("ok", "默认") : ""}
+                  ${model.enabled === false ? statusPill("muted", "停用") : statusPill("info", "可用")}
+                  ${model.has_api_key ? statusPill("ok", "已配置 Key") : statusPill("warn", "未设置 Key")}
+                </div>
+                <span class="rich-desc">OpenAI 兼容端点</span>
+              </div>
+            </div>
+            <div class="rich-actions manage-actions">
+              <button class="ghost tiny" data-edit-model="${escapeHtml(model.id)}">编辑</button>
+              <button class="ghost tiny danger" data-del-model="${escapeHtml(model.id)}">删除</button>
+            </div>
           </div>
-          <div class="manage-actions">
-            <button class="ghost" data-edit-model="${escapeHtml(model.id)}">编辑</button>
-            <button class="ghost danger" data-del-model="${escapeHtml(model.id)}">删除</button>
+          <div class="rich-details">
+            ${richDetail("模型名", model.model_name || "—", { mono: true })}
+            ${richDetail("接口地址", model.base_url || "—", { mono: true })}
+            ${richDetail("API Key", model.has_api_key ? (model.api_key_masked || "****") : "未设置", { mono: true })}
+            ${richDetail("温度 / Tokens", `${model.temperature ?? "—"} / ${model.max_tokens ?? "—"}`)}
           </div>
-        </div>`).join("");
+        </div>`;
+      }).join("");
     },
     bind: (el) => {
       el.querySelectorAll("[data-edit-model]").forEach((btn) => {
@@ -1342,13 +1621,30 @@ async function loadSettingsInfo() {
   const settings = await api("/api/settings");
   runtimeSettings = settings;
   renderReadyBanner();
+  const demo = settings.executor_mode === "demo";
+  const health = $("settings-health-pill");
+  if (health) {
+    if (!settings.has_model || demo) {
+      health.className = "status-pill warn";
+      health.textContent = demo ? "演示模式" : "待配置模型";
+    } else {
+      health.className = "status-pill ok";
+      health.textContent = "运行就绪";
+    }
+  }
+  const tokenPill = $("token-presence-pill");
+  if (tokenPill) {
+    const hasToken = !!(localStorage.getItem("aw_api_token") || "").trim();
+    tokenPill.className = `status-pill ${hasToken ? "ok" : "muted"}`;
+    tokenPill.textContent = hasToken ? "本机已保存" : "未保存";
+  }
   $("settings-info").innerHTML = `
-    <div><span>版本</span><b>${escapeHtml(settings.app_version)}</b></div>
-    <div><span>环境</span><b>${escapeHtml(settings.app_env)}</b></div>
-    <div><span>数据存储</span><b>${escapeHtml(settings.db_dialect)}</b></div>
-    <div><span>处理模式</span><b>${escapeHtml(settings.executor_mode === "demo" ? "演示" : "自动")}</b></div>
-    <div><span>模型服务</span><b>${settings.has_model ? settings.model_count + " 个可用" : "未配置"}</b></div>
-    <div><span>超时</span><b>${settings.task_timeout_sec}s</b></div>`;
+    <div class="stat-tile"><span>版本</span><b>${escapeHtml(settings.app_version)}</b></div>
+    <div class="stat-tile"><span>环境</span><b>${escapeHtml(settings.app_env)}</b></div>
+    <div class="stat-tile"><span>数据存储</span><b>${escapeHtml(settings.db_dialect)}</b></div>
+    <div class="stat-tile"><span>处理模式</span><b>${escapeHtml(demo ? "演示" : "自动")}</b></div>
+    <div class="stat-tile accent"><span>模型服务</span><b>${settings.has_model ? settings.model_count + " 个可用" : "未配置"}</b></div>
+    <div class="stat-tile"><span>超时</span><b>${settings.task_timeout_sec}s</b></div>`;
 }
 
 async function loadDashboard() {
@@ -1497,20 +1793,33 @@ async function loadOps() {
   if (window.AWPagedList) {
     window.AWPagedList.set("schedule-list", schedules, {
       placeholder: "检索定时任务…",
-      empty: "还没有定时任务。可从历史任务点「定时」，或在上方新建。",
+      empty: richEmpty("还没有定时任务", "可从历史任务点「定时」，或在上方新建。"),
+      emptyHtml: true,
       filter: (s, q) => `${s.name} ${s.cron || ""} ${s.agent || ""} ${s.task_name || ""} ${cronLabel(s.cron)}`.toLowerCase().includes(q),
       renderItems: (rows, el) => {
         el.innerHTML = rows.map((s) => `
-          <div class="manage-item">
-            <div>
-              <b>${escapeHtml(s.name)}</b>
-              <small>${escapeHtml(cronLabel(s.cron))} · ${escapeHtml(s.cron)} · ${escapeHtml(agentLabel(s.agent))}</small>
-              <small>${s.enabled ? "启用中" : "已停用"} · 上次：${s.last_run_at ? escapeHtml(formatDateTime(s.last_run_at)) : "尚未执行"}</small>
-              <small>${escapeHtml(s.task_name || "")}</small>
+          <div class="rich-item" style="--item-accent:${s.enabled ? "#0f766e" : "#64748b"}">
+            <div class="rich-item-top">
+              <div class="rich-item-main">
+                ${richAvatar("定", s.enabled ? "#0f766e" : "#64748b", s.enabled ? "#e6f4f2" : "#eef1f4")}
+                <div class="rich-body">
+                  <div class="rich-title-row">
+                    <b>${escapeHtml(s.name)}</b>
+                    ${s.enabled ? statusPill("ok", "启用中") : statusPill("muted", "已停用")}
+                    ${statusPill("info", cronLabel(s.cron))}
+                  </div>
+                  <span class="rich-desc">${escapeHtml(s.task_name || s.name || "触发任务")}</span>
+                </div>
+              </div>
+              <div class="rich-actions manage-actions">
+                <button class="ghost tiny" data-toggle-sched="${escapeHtml(s.id)}" data-enabled="${s.enabled ? "1" : "0"}">${s.enabled ? "停用" : "启用"}</button>
+                <button class="ghost tiny danger" data-del-sched="${escapeHtml(s.id)}">删除</button>
+              </div>
             </div>
-            <div class="manage-actions">
-              <button class="ghost" data-toggle-sched="${escapeHtml(s.id)}" data-enabled="${s.enabled ? "1" : "0"}">${s.enabled ? "停用" : "启用"}</button>
-              <button class="ghost danger" data-del-sched="${escapeHtml(s.id)}">删除</button>
+            <div class="rich-details">
+              ${richDetail("Cron", s.cron || "—", { mono: true })}
+              ${richDetail("助手", agentLabel(s.agent))}
+              ${richDetail("上次执行", s.last_run_at ? formatDateTime(s.last_run_at) : "尚未执行")}
             </div>
           </div>`).join("");
       },
@@ -1537,18 +1846,36 @@ async function loadOps() {
 
     window.AWPagedList.set("audit-list", audit, {
       placeholder: "检索审计日志…",
-      empty: "暂无审计记录",
+      empty: richEmpty("暂无审计记录", "操作发生后会显示在这里。"),
+      emptyHtml: true,
       pageSize: 20,
       filter: (row, q) => `${row.action || ""} ${row.actor || ""} ${row.role || ""} ${row.resource || ""} ${row.detail || ""}`.toLowerCase().includes(q),
       renderItems: (rows, el) => {
-        el.innerHTML = rows.map((row) => `
-          <div class="manage-item">
-            <div>
-              <b>${escapeHtml(row.action)}</b>
-              <small>${escapeHtml(row.actor || "-")} · ${escapeHtml(row.role || "-")} · ${escapeHtml(row.resource || "")}</small>
-              <small>${escapeHtml(formatDateTime(row.created_at))} · ${escapeHtml(row.detail || "")}</small>
+        el.innerHTML = rows.map((row) => {
+          const tone = auditActionTone(row.action);
+          const accent = tone === "ok" ? "#0f766e" : tone === "bad" ? "#b91c1c" : tone === "info" ? "#2563eb" : "#64748b";
+          const mark = String(row.action || "A").split(/[._]/)[0].slice(0, 2).toUpperCase() || "A";
+          return `
+          <div class="rich-item" style="--item-accent:${accent}">
+            <div class="rich-item-top">
+              <div class="rich-item-main">
+                ${richAvatar(mark, accent, tone === "bad" ? "#fbebeb" : tone === "ok" ? "#e6f4f2" : "#eef1f4")}
+                <div class="rich-body">
+                  <div class="rich-title-row">
+                    <b>${escapeHtml(row.action)}</b>
+                    ${statusPill(tone, row.role || "system")}
+                  </div>
+                  <span class="rich-desc">${escapeHtml(row.detail || "无详情")}</span>
+                </div>
+              </div>
             </div>
-          </div>`).join("");
+            <div class="rich-details">
+              ${richDetail("操作者", row.actor || "—")}
+              ${richDetail("资源", shortText(row.resource, 40), { mono: true })}
+              ${richDetail("时间", formatDateTime(row.created_at))}
+            </div>
+          </div>`;
+        }).join("");
       },
     });
   }
@@ -1625,23 +1952,25 @@ document.querySelectorAll(".delivery-tabs .tab").forEach((btn) => {
   btn.addEventListener("click", () => switchDeliveryTab(btn.dataset.tab));
 });
 
-document.querySelectorAll(".cap-tabs .tab").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".cap-tabs .tab").forEach((t) => t.classList.toggle("active", t === btn));
-    ["packs", "skills", "agents", "tools"].forEach((name) => {
-      const pane = $("cap-" + name);
-      if (pane) pane.classList.toggle("hidden", name !== btn.dataset.cap);
-    });
-  });
+document.querySelectorAll("#capability-tabs .tab").forEach((btn) => {
+  btn.addEventListener("click", () => switchCapabilityTab(btn.dataset.cap));
 });
 
 const bootstrapPacksBtn = $("bootstrap-packs-btn");
 if (bootstrapPacksBtn) {
   bootstrapPacksBtn.addEventListener("click", async () => {
-    await api("/api/packs/bootstrap", { method: "POST", body: "{}" });
+    const result = await api("/api/packs/bootstrap", { method: "POST", body: "{}" });
     await loadPacks();
     await loadCatalog();
     await loadSkills();
+    const installed = Array.isArray(result?.installed) ? result.installed : [];
+    const agentNames = installed.flatMap((r) => r?.agents || []).map((n) => agentLabel(n));
+    const uniq = [...new Set(agentNames.filter(Boolean))];
+    const msg = uniq.length
+      ? `内置包已就绪，可在工作台选用：${uniq.slice(0, 6).join("、")}${uniq.length > 6 ? "…" : ""}`
+      : "内置能力包已安装/更新";
+    if (window.AWNotify?.toast) AWNotify.toast({ message: msg, type: "success" });
+    switchCapabilityTab("agents");
   });
 }
 
@@ -2116,20 +2445,33 @@ async function loadApprovals() {
   if (!window.AWPagedList) return;
   window.AWPagedList.set("approvals-list", items, {
     placeholder: "检索审批…",
-    empty: "没有待审批事项",
+    empty: richEmpty("没有待审批事项", "高风险工具调用需要确认时会出现在这里。"),
+    emptyHtml: true,
     filter: (a, q) => `${toolLabel(a.tool_name)} ${a.task_id || ""} ${a.reason || ""}`.toLowerCase().includes(q),
     renderItems: (rows, el) => {
       el.innerHTML = rows.map((a) => `
-        <div class="manage-item">
-          <div>
-            <b>${escapeHtml(toolLabel(a.tool_name))}</b>
-            <small>任务 ${escapeHtml(shortId(a.task_id))} · ${escapeHtml(formatDateTime(a.created_at))}</small>
-            <small>${escapeHtml(a.reason || "")}</small>
+        <div class="rich-item" style="--item-accent:#b45309">
+          <div class="rich-item-top">
+            <div class="rich-item-main">
+              ${richAvatar("审", "#b45309", "#f8efe3")}
+              <div class="rich-body">
+                <div class="rich-title-row">
+                  <b>${escapeHtml(toolLabel(a.tool_name))}</b>
+                  ${statusPill("warn", "待确认")}
+                </div>
+                <span class="rich-desc">${escapeHtml(a.reason || "需要人工批准后才能继续")}</span>
+              </div>
+            </div>
+            <div class="rich-actions manage-actions">
+              <button class="ghost tiny" data-open-task="${escapeHtml(a.task_id)}">打开</button>
+              <button class="ghost tiny danger" data-decide="0" data-id="${escapeHtml(a.id)}">拒绝</button>
+              <button class="primary tiny" data-decide="1" data-id="${escapeHtml(a.id)}">批准</button>
+            </div>
           </div>
-          <div class="manage-actions">
-            <button class="ghost" data-open-task="${escapeHtml(a.task_id)}">打开</button>
-            <button class="ghost danger" data-decide="0" data-id="${escapeHtml(a.id)}">拒绝</button>
-            <button class="primary" data-decide="1" data-id="${escapeHtml(a.id)}">批准</button>
+          <div class="rich-details">
+            ${richDetail("任务", shortId(a.task_id), { mono: true })}
+            ${richDetail("工具", a.tool_name || "—", { mono: true })}
+            ${richDetail("时间", formatDateTime(a.created_at))}
           </div>
         </div>`).join("");
     },
@@ -2190,17 +2532,36 @@ async function loadEvals() {
   if (!window.AWPagedList) return;
   window.AWPagedList.set("evals-list", cases, {
     placeholder: "检索评测用例…",
-    empty: "没有评测用例",
+    empty: richEmpty("没有评测用例", "添加用例后可运行能力回归。"),
+    emptyHtml: true,
     filter: (c, q) => `${c.id || ""} ${c.name || ""} ${c.agent || ""} ${c.mode || ""}`.toLowerCase().includes(q),
     renderItems: (rows, el) => {
-      el.innerHTML = rows.map((c) => `
-        <div class="manage-item">
-          <div>
-            <b>${escapeHtml(c.id || c.name)}</b>
-            <small>${escapeHtml(c.name)}</small>
-            <small>${escapeHtml(c.agent)} · ${escapeHtml(c.mode)} · 期望后缀：${escapeHtml((c.expect_artifacts_suffix || []).join(", ") || "任意产物")}</small>
+      el.innerHTML = rows.map((c) => {
+        const expect = (c.expect_artifacts_suffix || []).join(", ") || "任意产物";
+        const mark = String(c.id || c.name || "测").slice(0, 1).toUpperCase();
+        const live = String(c.mode || "").toLowerCase() === "live";
+        return `
+        <div class="rich-item" style="--item-accent:${live ? "#0f766e" : "#2563eb"}">
+          <div class="rich-item-top">
+            <div class="rich-item-main">
+              ${richAvatar(mark, live ? "#0f766e" : "#2563eb", live ? "#e6f4f2" : "#e8effc")}
+              <div class="rich-body">
+                <div class="rich-title-row">
+                  <b>${escapeHtml(c.id || c.name)}</b>
+                  ${statusPill(live ? "ok" : "info", c.mode || "case")}
+                  ${statusPill("muted", agentLabel(c.agent))}
+                </div>
+                <span class="rich-desc">${escapeHtml(c.name || "")}</span>
+              </div>
+            </div>
           </div>
-        </div>`).join("");
+          <div class="rich-details">
+            ${richDetail("提示词", shortText(c.name, 80))}
+            ${richDetail("助手", agentLabel(c.agent))}
+            ${richDetail("期望产物", expect, { mono: true })}
+          </div>
+        </div>`;
+      }).join("");
     },
   });
 }
@@ -2998,15 +3359,34 @@ async function loadUsers() {
       renderItems: (rows, el) => {
         el.innerHTML = rows.map((u) => {
           const self = currentUser && (currentUser.id === u.id || currentUser.username === u.username);
+          const mark = String(u.username || "U").slice(0, 1).toUpperCase();
+          const role = String(u.role || "operator");
+          const roleHint = role === "admin" ? "全部管理权限" : role === "viewer" ? "只读查看" : "可执行任务与运维";
           return `
-          <div class="manage-item">
-            <div>
-              <b>${escapeHtml(u.username)}${self ? " · 当前" : ""}</b>
-              <small>${escapeHtml(u.role)} · ${u.enabled ? "启用" : "停用"}</small>
+          <div class="rich-item" style="--item-accent:${role === "admin" ? "#9d174d" : "#0f766e"}">
+            <div class="rich-item-top">
+              <div class="rich-item-main">
+                ${richAvatar(mark, role === "admin" ? "#9d174d" : "#0f766e", role === "admin" ? "#fce7f3" : "#e6f4f2")}
+                <div class="rich-body">
+                  <div class="rich-title-row">
+                    <b>${escapeHtml(u.username)}</b>
+                    ${self ? statusPill("info", "当前") : ""}
+                    <span class="role-pill ${escapeHtml(role)}">${escapeHtml(role)}</span>
+                    ${u.enabled ? statusPill("ok", "启用") : statusPill("muted", "停用")}
+                  </div>
+                  <span class="rich-desc">${escapeHtml(roleHint)}</span>
+                </div>
+              </div>
+              <div class="rich-actions manage-actions">
+                <button class="ghost tiny" data-edit-user="${escapeHtml(u.id)}">编辑</button>
+                <button class="ghost tiny danger" data-del-user="${escapeHtml(u.id)}" ${self ? "disabled title=\"不能删除当前登录用户\"" : ""}>删除</button>
+              </div>
             </div>
-            <div class="manage-actions">
-              <button class="ghost" data-edit-user="${escapeHtml(u.id)}">编辑</button>
-              <button class="ghost danger" data-del-user="${escapeHtml(u.id)}" ${self ? "disabled title=\"不能删除当前登录用户\"" : ""}>删除</button>
+            <div class="rich-details">
+              ${richDetail("角色", role)}
+              ${richDetail("状态", u.enabled ? "启用" : "停用")}
+              ${richDetail("身份", self ? "当前登录用户" : "其他账号")}
+              ${richDetail("用户 ID", shortText(u.id, 36), { mono: true })}
             </div>
           </div>`;
         }).join("");
@@ -3058,6 +3438,12 @@ async function refreshMe() {
 $("api-token-input").value = localStorage.getItem("aw_api_token") || "";
 $("save-api-token").addEventListener("click", async () => {
   setApiToken($("api-token-input").value.trim());
+  const tokenPill = $("token-presence-pill");
+  if (tokenPill) {
+    const hasToken = !!(localStorage.getItem("aw_api_token") || "").trim();
+    tokenPill.className = `status-pill ${hasToken ? "ok" : "muted"}`;
+    tokenPill.textContent = hasToken ? "本机已保存" : "未保存";
+  }
   try {
     await refreshMe();
     await loadSettingsInfo();
@@ -3139,13 +3525,24 @@ $("run-evals-btn")?.addEventListener("click", async () => {
     const result = await api("/api/evals/run", { method: "POST" });
     $("eval-summary").innerHTML = `<div class="dash-alert ${result.ok ? "ok" : "warn"}">结果：${result.passed}/${result.total} 通过</div>`;
     $("evals-list").innerHTML = (result.results || []).map((r) => `
-      <div class="manage-item">
-        <div>
-          <b>${r.ok ? "PASS" : "FAIL"} · ${escapeHtml(r.id || r.name || "")}</b>
-          <small>${escapeHtml((r.artifacts || []).join(", ") || "无产物")}</small>
-          ${r.error ? `<small>${escapeHtml(r.error)}</small>` : ""}
+      <div class="rich-item" style="--item-accent:${r.ok ? "#0f766e" : "#b91c1c"}">
+        <div class="rich-item-top">
+          <div class="rich-item-main">
+            ${richAvatar(r.ok ? "通" : "败", r.ok ? "#0f766e" : "#b91c1c", r.ok ? "#e6f4f2" : "#fbebeb")}
+            <div class="rich-body">
+              <div class="rich-title-row">
+                <b>${escapeHtml(r.id || r.name || "")}</b>
+                ${statusPill(r.ok ? "ok" : "bad", r.ok ? "PASS" : "FAIL")}
+              </div>
+              <span class="rich-desc">${escapeHtml(r.error || ((r.artifacts || []).join(", ") || "无产物"))}</span>
+            </div>
+          </div>
         </div>
-      </div>`).join("");
+        <div class="rich-details">
+          ${richDetail("产物", (r.artifacts || []).join(", ") || "无")}
+          ${richDetail("耗时", r.duration_ms != null ? `${r.duration_ms} ms` : "—")}
+        </div>
+      </div>`).join("") || richEmpty("无结果", "本次评测没有返回用例结果。");
   } catch (e) {
     $("eval-summary").innerHTML = `<div class="dash-alert error">${escapeHtml(e.message)}</div>`;
   } finally {

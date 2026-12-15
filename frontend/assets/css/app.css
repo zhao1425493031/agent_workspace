@@ -1245,6 +1245,19 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); }
 .manage-actions { display: flex; gap: 6px; align-items: flex-start; }
 .cap-tabs { display: flex; gap: 6px; margin-bottom: 14px; }
 .cap-pane { min-height: 200px; }
+#view-capabilities .col-head,
+#view-settings .col-head {
+  align-items: flex-start;
+}
+#view-capabilities .col-head h3,
+#view-settings .col-head h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  text-transform: none;
+}
 
 dialog {
   border: 1px solid var(--line);

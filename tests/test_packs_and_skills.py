@@ -17,6 +17,10 @@ def test_bundled_packs_discoverable():
     assert "data-query" in ids
     assert "infra-watch" in ids
     assert packs_root().is_dir()
+    data_query = next(p for p in packs if p["pack_id"] == "data-query")
+    assert "Data Analyst" in data_query["agents"]
+    assert "data-retrieve" in data_query["skills"]
+    assert "sql_query" in data_query["tools"]
 
 
 def test_web_ship_manifest_shape():

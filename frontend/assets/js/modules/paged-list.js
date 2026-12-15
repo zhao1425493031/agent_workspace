@@ -134,7 +134,9 @@
     ctrl.pager.hidden = filtered.length === 0;
 
     if (!pageItems.length) {
-      ctrl.list.innerHTML = `<div class="empty">${ctrl.empty}</div>`;
+      ctrl.list.innerHTML = ctrl.emptyHtml
+        ? (ctrl.empty || "")
+        : `<div class="empty">${ctrl.empty}</div>`;
     } else {
       ctrl.renderItems(pageItems, ctrl.list);
     }
@@ -149,6 +151,7 @@
     ctrl.renderItems = options.renderItems;
     ctrl.bind = options.bind || null;
     ctrl.empty = options.empty || "暂无数据";
+    ctrl.emptyHtml = !!options.emptyHtml;
     if (options.pageSize) {
       ctrl.pageSize = options.pageSize;
       const sizeSel = ctrl.pager.querySelector(".list-page-size");

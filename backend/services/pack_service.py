@@ -62,6 +62,9 @@ def discover_local_packs() -> list[dict[str, Any]]:
             manifest = _read_json(manifest_path)
         except HTTPException:
             continue
+        agents = manifest.get("agents") or []
+        skills = manifest.get("skills") or []
+        tools = manifest.get("tools") or []
         items.append(
             {
                 "pack_id": str(manifest.get("id") or path.name),
@@ -70,6 +73,9 @@ def discover_local_packs() -> list[dict[str, Any]]:
                 "description": str(manifest.get("description") or ""),
                 "path": str(path),
                 "installed": False,
+                "agents": [str(x) for x in agents] if isinstance(agents, list) else [],
+                "skills": [str(x) for x in skills] if isinstance(skills, list) else [],
+                "tools": [str(x) for x in tools] if isinstance(tools, list) else [],
             }
         )
     return items
@@ -85,23 +91,38 @@ class PackService:
                 select(CapabilityPack).order_by(CapabilityPack.pack_id.asc())
             )
         ).scalars().all()
-        return [
-            {
-                "id": r.id,
-                "pack_id": r.pack_id,
-                "name": r.name,
-                "version": r.version,
-                "description": r.description,
-                "source": r.source,
-                "source_uri": r.source_uri,
-                "enabled": r.enabled,
-                "signature": r.signature,
-                "installed_at": r.installed_at.isoformat() if r.installed_at else None,
-                "updated_at": r.updated_at.isoformat() if r.updated_at else None,
-                "policies": json.loads(r.policies_json or "{}"),
-            }
-            for r in rows
-        ]
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            manifest: dict[str, Any] = {}
+            try:
+                parsed = json.loads(r.manifest_json or "{}")
+                if isinstance(parsed, dict):
+                    manifest = parsed
+            except json.JSONDecodeError:
+                pass
+            agents = manifest.get("agents") or []
+            skills = manifest.get("skills") or []
+            tools = manifest.get("tools") or []
+            out.append(
+                {
+                    "id": r.id,
+                    "pack_id": r.pack_id,
+                    "name": r.name,
+                    "version": r.version,
+                    "description": r.description,
+                    "source": r.source,
+                    "source_uri": r.source_uri,
+                    "enabled": r.enabled,
+                    "signature": r.signature,
+                    "installed_at": r.installed_at.isoformat() if r.installed_at else None,
+                    "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+                    "policies": json.loads(r.policies_json or "{}"),
+                    "agents": [str(x) for x in agents] if isinstance(agents, list) else [],
+                    "skills": [str(x) for x in skills] if isinstance(skills, list) else [],
+                    "tools": [str(x) for x in tools] if isinstance(tools, list) else [],
+                }
+            )
+        return out
 
     async def get_by_pack_id(self, pack_id: str) -> CapabilityPack | None:
         return (

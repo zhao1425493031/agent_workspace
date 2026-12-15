@@ -196,6 +196,7 @@
               <summary>高级选项</summary>
               <label class="sr-only" for="goal-agent">选择助手</label>
               <select id="goal-agent" aria-label="选择助手"></select>
+              <p id="agent-binding-hint" class="bind-hint" hidden></p>
             </details>
             <div class="ask-actions">
               <label class="mode-control">工作方式 <select id="execution-mode"><option value="auto">自动判断</option><option value="chat">对话</option><option value="task">执行任务</option></select></label>
@@ -475,68 +476,129 @@
 
     <section id="view-capabilities" class="stage manage-stage hidden">
       <div class="manage-wrap">
-        <div class="panel cap-guide" style="margin-bottom:12px">
-          <h3>怎么关联与优化</h3>
-          <ol class="guide-list">
-            <li><b>能力包</b>：一键安装 Skill + 助手 + 推荐工具（推荐先点「安装全部内置包」）。</li>
-            <li><b>技能 (Skill)</b>：`skills/*/SKILL.md` 是给模型看的 SOP；在助手里勾选绑定。</li>
-            <li><b>助手 (Agent)</b>：系统提示词 + 工具白名单 + Skill 绑定；工作台选助手发任务。</li>
-            <li><b>工具</b>：真正可执行的动作；白名单为空=全部（难控，建议收窄）。</li>
-            <li><b>优化</b>：改 SKILL.md / 提示词 → 用「评测」回归；看「运维监控 → AI 运行」找失败工具。</li>
-          </ol>
+        <div class="panel cap-guide">
+          <div class="cap-guide-head">
+            <div>
+              <p class="eyebrow">Capability</p>
+              <h3>怎么用</h3>
+            </div>
+            <div class="cap-legend">
+              <span><i class="lg-pack"></i>能力包</span>
+              <span><i class="lg-agent"></i>助手</span>
+              <span><i class="lg-skill"></i>技能</span>
+              <span><i class="lg-tool"></i>工具</span>
+            </div>
+          </div>
+          <div class="cap-flow" aria-label="推荐操作流程">
+            <div class="cap-flow-step">
+              <span class="cap-flow-num">1</span>
+              <div>
+                <b>安装能力包</b>
+                <small>一键装入助手 + 技能 + 推荐工具</small>
+              </div>
+            </div>
+            <span class="cap-flow-arrow" aria-hidden="true">→</span>
+            <div class="cap-flow-step">
+              <span class="cap-flow-num">2</span>
+              <div>
+                <b>工作台选助手</b>
+                <small>发任务时选对应角色即可</small>
+              </div>
+            </div>
+            <span class="cap-flow-arrow" aria-hidden="true">→</span>
+            <div class="cap-flow-step">
+              <span class="cap-flow-num">3</span>
+              <div>
+                <b>可选：收窄绑定</b>
+                <small>在助手里勾选技能与工具白名单</small>
+              </div>
+            </div>
+          </div>
+          <p class="cap-relation">能力包 = 安装器 · 助手 = 谁干活 · 技能 = 怎么干（SOP）· 工具 = 能做什么</p>
         </div>
-        <div class="cap-tabs">
+        <div class="cap-tabs" id="capability-tabs">
           <button class="tab active" data-cap="packs" type="button">能力包</button>
-          <button class="tab" data-cap="skills" type="button">技能</button>
           <button class="tab" data-cap="agents" type="button">助手</button>
+          <button class="tab" data-cap="skills" type="button">技能</button>
           <button class="tab" data-cap="tools" type="button">工具</button>
         </div>
         <div id="cap-packs" class="cap-pane">
           <div class="col-head">
-            <h3>Capability Packs</h3>
+            <div>
+              <h3>能力包</h3>
+              <p class="hint" style="margin:4px 0 0">装好后会自动创建助手并写入技能。多数情况装完即可去工作台选用。</p>
+            </div>
             <button class="primary" id="bootstrap-packs-btn" type="button">安装全部内置包</button>
           </div>
-          <p class="hint">内置含 web-ship / video-* / data-query / infra-watch。安装后写入助手与 skills/。</p>
-          <div id="packs-list" class="manage-list"></div>
-        </div>
-        <div id="cap-skills" class="cap-pane hidden">
-          <p class="hint">技能按助手绑定注入；未绑定则注入全部（兼容旧行为）。也可在仓库 `skills/` 目录追加 SKILL.md。</p>
-          <div id="skills-list" class="manage-list"></div>
+          <div id="packs-summary" class="cap-summary" hidden></div>
+          <div id="packs-list" class="manage-list rich-list"></div>
         </div>
         <div id="cap-agents" class="cap-pane hidden">
-          <div class="col-head"><h3>助手</h3><button class="primary" id="new-agent-btn" type="button">新建</button></div>
-          <div id="agent-manage-list" class="manage-list"></div>
+          <div class="col-head">
+            <div>
+              <h3>助手</h3>
+              <p class="hint" style="margin:4px 0 0">工作台真正选用的是助手。技能与工具都挂在助手上。</p>
+            </div>
+            <button class="primary" id="new-agent-btn" type="button">新建</button>
+          </div>
+          <div id="agent-manage-list" class="manage-list rich-list"></div>
+        </div>
+        <div id="cap-skills" class="cap-pane hidden">
+          <p class="hint">技能是给模型看的流程说明。真正生效取决于助手是否勾选绑定；不绑定时会注入全部技能。</p>
+          <div id="skills-list" class="manage-list rich-list"></div>
         </div>
         <div id="cap-tools" class="cap-pane hidden">
-          <div class="col-head"><h3>工具</h3><button class="primary" id="new-tool-btn" type="button">新建 / 接入</button></div>
-          <p class="hint">内置工具可直接使用；外部能力可通过 MCP 配置接入。</p>
-          <div id="tool-manage-list" class="manage-list"></div>
+          <div class="col-head">
+            <div>
+              <h3>工具</h3>
+              <p class="hint" style="margin:4px 0 0">内置工具可直接使用；外部能力可通过 MCP 接入。建议在助手里用白名单收窄。</p>
+            </div>
+            <button class="primary" id="new-tool-btn" type="button">新建 / 接入</button>
+          </div>
+          <div id="tool-manage-list" class="manage-list rich-list"></div>
         </div>
       </div>
     </section>
 
     <section id="view-settings" class="stage manage-stage hidden">
       <div class="manage-wrap settings-wrap">
-        <div class="panel">
-          <h3>服务状态</h3>
-          <div id="settings-info" class="kv"></div>
+        <div class="panel settings-status-panel">
+          <div class="panel-head-row">
+            <h3>服务状态</h3>
+            <span id="settings-health-pill" class="status-pill ok">运行中</span>
+          </div>
+          <div id="settings-info" class="stat-tiles"></div>
           <p class="hint">未配置模型时无法真实处理；可在下方添加兼容接口。</p>
         </div>
-        <div class="panel">
-          <h3>访问凭证</h3>
+        <div class="panel settings-token-panel">
+          <div class="panel-head-row">
+            <h3>访问凭证</h3>
+            <span id="token-presence-pill" class="status-pill muted">未保存</span>
+          </div>
           <p class="hint">与服务器配置的访问令牌一致，仅保存在本机浏览器。</p>
           <label for="api-token-input">访问令牌</label>
-          <input id="api-token-input" type="password" placeholder="粘贴访问令牌" autocomplete="new-password" data-lpignore="true" data-1p-ignore>
-          <div class="composer-row" style="margin-top:8px">
+          <div class="token-row">
+            <input id="api-token-input" type="password" placeholder="粘贴访问令牌" autocomplete="new-password" data-lpignore="true" data-1p-ignore>
             <button class="primary" id="save-api-token" type="button">保存</button>
           </div>
         </div>
         <div class="panel grow">
-          <div class="col-head"><h3>模型服务</h3><button class="primary" id="new-model-btn" type="button">添加</button></div>
-          <div id="model-list" class="manage-list"></div>
+          <div class="col-head">
+            <div>
+              <h3>模型服务</h3>
+              <p class="hint" style="margin:4px 0 0">兼容 OpenAI 接口的模型端点</p>
+            </div>
+            <button class="primary" id="new-model-btn" type="button">添加</button>
+          </div>
+          <div id="model-list" class="manage-list rich-list"></div>
         </div>
         <div class="panel grow" id="users-panel">
-          <div class="col-head"><h3>用户管理</h3></div>
+          <div class="col-head">
+            <div>
+              <h3>用户管理</h3>
+              <p class="hint" style="margin:4px 0 0">角色控制管理与操作权限</p>
+            </div>
+          </div>
           <form id="user-create-form" class="user-create-form" autocomplete="off">
             <div class="user-create-row">
               <input id="new-username" placeholder="用户名" required autocomplete="off">
@@ -549,7 +611,7 @@
               <button class="primary" type="submit">添加用户</button>
             </div>
           </form>
-          <div id="users-list" class="manage-list" style="margin-top:10px"></div>
+          <div id="users-list" class="manage-list rich-list" style="margin-top:10px"></div>
         </div>
       </div>
     </section>
@@ -581,10 +643,10 @@
       <label>简介</label><input id="agent-desc">
       <label>系统提示词</label><textarea id="agent-prompt" rows="5"></textarea>
       <label>绑定模型</label><select id="agent-model"><option value="">默认模型</option></select>
-      <label>工具白名单（不选=全部，建议收窄）</label>
+      <label>能用哪些工具（不选=全部，建议收窄）</label>
       <div id="agent-tools-picks" class="chip-picks" data-empty="加载工具…"></div>
       <input type="hidden" id="agent-tools" value="">
-      <label>Skill 绑定（不选=全部）</label>
+      <label>按哪些流程做事 / 技能（不选=注入全部技能）</label>
       <div id="agent-skills-picks" class="chip-picks" data-empty="加载技能…"></div>
       <input type="hidden" id="agent-skills" value="">
       <label class="check"><input id="agent-enabled" type="checkbox" checked> 启用</label>
