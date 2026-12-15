@@ -177,11 +177,26 @@ def setup_logging(
     file_handler.setFormatter(fmt)
     root.addHandler(file_handler)
 
-    for name in ("uvicorn", "uvicorn.error", "uvicorn.access", "asyncio", "sqlalchemy.engine"):
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
         lg = logging.getLogger(name)
         lg.handlers.clear()
         lg.propagate = True
         lg.setLevel(log_level)
+
+    # High-volume libraries: keep at WARNING unless root is DEBUG (avoids multi‑MB/hour SQL spam).
+    noisy_level = logging.DEBUG if log_level <= logging.DEBUG else logging.WARNING
+    for name in (
+        "sqlalchemy",
+        "sqlalchemy.engine",
+        "sqlalchemy.pool",
+        "sqlalchemy.orm",
+        "httpx",
+        "httpcore",
+        "asyncio",
+        "uvicorn.access",
+    ):
+        lg = logging.getLogger(name)
+        lg.setLevel(noisy_level)
 
     _CONFIGURED = True
     logging.getLogger(__name__).info(

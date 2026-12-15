@@ -97,7 +97,8 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
             + (("\n" + skills) if skills else ""))
 
     messages = [{"role": "system", "content": prompt()}, *history]
-    if not child:
+    # Skip memory inject for short chat greetings (saves embed + DB scan on the hot path).
+    if not child and (mode == "task" or len((latest or "").strip()) >= 12):
         from backend.runtime.memory import search, format_for_prompt
         async with session_scope() as session:
             task = await session.get(Task, task_id)
@@ -159,17 +160,22 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
         if force_final:
             messages.append({"role": "user", "content": "执行预算已到。停止调用工具，汇总已有结果，明确未完成项和原因。"})
         messages = maybe_compress_messages(messages)
-        await checkpoint("generating")
-        await _emit(
-            task_id,
-            "status",
-            "正在生成",
-            f"第 {step + 1} 步 · max_tokens={getattr(model, 'max_tokens', '')}",
-            agent=agent_name,
-            payload={"mode": mode, "phase": "generating", "step": step},
-        )
+        # Chat: skip heavy checkpoints each step (full message dump); task keeps them.
+        if mode == "task" or step == 0 or force_final:
+            await checkpoint("generating")
+        # Avoid duplicate status noise on chat — response_start already drives the UI.
+        if mode == "task":
+            await _emit(
+                task_id,
+                "status",
+                "正在生成",
+                f"第 {step + 1} 步 · max_tokens={getattr(model, 'max_tokens', '')}",
+                agent=agent_name,
+                payload={"mode": mode, "phase": "generating", "step": step},
+                log=False,
+            )
         await _emit(task_id, "response_start", "正在回答", agent=agent_name,
-                    payload={"step": step, "child": child})
+                    payload={"step": step, "child": child}, log=False)
         stream_buffer: list[str] = []
         last_flush = asyncio.get_running_loop().time()
         async def delta(piece: str) -> None:
