@@ -19,7 +19,7 @@ from backend.models.runtime import Approval
 from backend.models.schedule import Schedule
 from backend.models.task import Task
 from backend.repositories.task_repo import TaskRepository
-from backend.runtime.metrics import prometheus_text, snapshot
+from backend.runtime.metrics import ai_breakdown, prometheus_text, snapshot
 from backend.runtime.resources import collect_resources
 
 router = APIRouter(tags=["ops"])
@@ -140,6 +140,33 @@ async def dashboard(session: AsyncSession = Depends(get_db)):
             for t in recent
         ],
         "resources": collect_resources(),
+    }
+
+
+@router.get("/api/ai-monitor", dependencies=[Depends(require_api_token)])
+async def ai_monitor(session: AsyncSession = Depends(get_db)):
+    """Per-process AI usage breakdown + recent task outcome by agent."""
+    breakdown = ai_breakdown()
+    recent = (
+        await session.execute(select(Task).order_by(Task.updated_at.desc()).limit(40))
+    ).scalars().all()
+    by_agent: dict[str, dict[str, int]] = {}
+    for t in recent:
+        key = t.agent or "unknown"
+        bucket = by_agent.setdefault(key, {"completed": 0, "failed": 0, "running": 0, "other": 0})
+        if t.status == "completed":
+            bucket["completed"] += 1
+        elif t.status in {"failed", "timed_out"}:
+            bucket["failed"] += 1
+        elif t.status in {"running", "waiting_approval", "queued", "pending"}:
+            bucket["running"] += 1
+        else:
+            bucket["other"] += 1
+    return {
+        **breakdown,
+        "recent_by_agent": [
+            {"name": k, **v} for k, v in sorted(by_agent.items(), key=lambda x: -(sum(x[1].values())))
+        ],
     }
 
 

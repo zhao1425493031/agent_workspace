@@ -17,6 +17,7 @@ from backend.db.schema_upgrade import ensure_schema
 from backend.models import agent as _agent_models  # noqa: F401
 from backend.models import audit as _audit_models  # noqa: F401
 from backend.models import collab as _collab_models  # noqa: F401
+from backend.models import connectors as _connectors_models  # noqa: F401
 from backend.models import hitl as _hitl_models  # noqa: F401
 from backend.models import memory as _memory_models  # noqa: F401
 from backend.models import pack as _pack_models  # noqa: F401

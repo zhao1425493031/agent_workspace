@@ -28,6 +28,8 @@ python -m backend.workers.media
 | `web-ship` | Web 开发、自检、打包、受控发布 |
 | `video-gen` | 分镜 / 外部视频生成 API |
 | `video-edit` | ffmpeg 裁切拼接字幕 |
+| `data-query` | 只读数据源检索（`db_schema` / `sql_query`） |
+| `infra-watch` | SSH 主机白名单巡检（`host_status`） |
 
 API：
 

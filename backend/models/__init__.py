@@ -1,6 +1,7 @@
 from backend.models.agent import Agent, ModelConfig, Tool
 from backend.models.audit import AuditLog
 from backend.models.collab import TaskComment, TaskShare
+from backend.models.connectors import DataSource, HostTarget
 from backend.models.hitl import TaskMessage
 from backend.models.memory import TaskMemory
 from backend.models.pack import CapabilityPack, MediaJob
@@ -15,6 +16,8 @@ __all__ = [
     "Artifact",
     "AuditLog",
     "CapabilityPack",
+    "DataSource",
+    "HostTarget",
     "MediaJob",
     "ModelConfig",
     "Schedule",

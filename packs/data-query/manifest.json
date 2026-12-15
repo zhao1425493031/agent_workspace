@@ -1,0 +1,20 @@
+{
+  "id": "data-query",
+  "name": "Data Query",
+  "version": "1.0.0",
+  "description": "只读数据源检索：本地/SSH 隧道库，AI 先看 schema 再 SELECT",
+  "tools": [
+    "db_schema",
+    "sql_query",
+    "write_file",
+    "ask_user",
+    "handoff_to_agent",
+    "echo"
+  ],
+  "agents": ["Data Analyst"],
+  "skills": ["data-retrieve"],
+  "policies": {
+    "approval_required_tools": [],
+    "egress": []
+  }
+}

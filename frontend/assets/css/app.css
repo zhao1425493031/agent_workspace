@@ -1253,14 +1253,18 @@ dialog {
   width: min(520px, calc(100% - 24px));
   background: var(--surface);
   color: var(--text);
+  max-height: min(90vh, 760px);
+}
+dialog.connector-dialog {
+  width: min(640px, calc(100% - 24px));
 }
 dialog::backdrop { background: rgba(1, 4, 9, 0.72); }
-dialog form { padding: 18px; }
+dialog form { padding: 16px 18px 18px; }
 .dialog-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 .dialog-head h2 { margin: 0; font-size: 16px; }
 .close {
@@ -1278,19 +1282,46 @@ dialog label {
   color: var(--muted);
   font-weight: 500;
 }
+dialog .form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 12px;
+}
+dialog .form-grid .field { min-width: 0; }
+dialog .form-grid .field > label {
+  margin: 0 0 4px;
+}
+dialog .form-grid .span-2 { grid-column: 1 / -1; }
+dialog .form-grid .inline-2 {
+  display: grid;
+  grid-template-columns: 1fr 88px;
+  gap: 8px;
+}
+dialog .form-grid .row-check { margin-top: 2px; }
+dialog .form-grid input,
+dialog .form-grid select,
+dialog .form-grid textarea {
+  width: 100%;
+  margin: 0;
+}
+dialog .form-grid textarea { min-height: 72px; resize: vertical; }
 label.check {
   display: flex;
   align-items: center;
   gap: 8px;
   color: var(--text);
-  margin-top: 12px;
+  margin-top: 4px;
 }
 label.check input { width: auto; }
 .dialog-actions {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 16px;
+  margin-top: 12px;
+}
+@media (max-width: 640px) {
+  dialog .form-grid { grid-template-columns: 1fr; }
+  dialog .form-grid .inline-2 { grid-template-columns: 1fr 1fr; }
 }
 
 @media (max-width: 1280px) {

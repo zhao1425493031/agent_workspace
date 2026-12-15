@@ -58,7 +58,10 @@ const TOOL_LABELS = {
   handoff_to_agent: "交接助手",
   spawn_agents: "并行协作",
   memory_search: "检索记忆",
-  memory_write: "写入记忆"
+  memory_write: "写入记忆",
+  db_schema: "查看数据源结构",
+  sql_query: "查询数据源",
+  host_status: "主机巡检"
 };
 
 const LANE_COLORS = ["#2f81f7", "#3fb950", "#d29922", "#a371f7", "#f85149", "#79b8ff", "#56d364"];
@@ -176,7 +179,10 @@ async function api(path, options = {}) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const detail = data.detail;
-    throw new Error(typeof detail === "string" ? detail : (detail?.[0]?.msg || data.message || "请求失败"));
+    const msg = typeof detail === "string"
+      ? detail
+      : (detail?.[0]?.msg || data.message || response.statusText || "请求失败");
+    throw new Error(msg);
   }
   return data;
 }
@@ -217,6 +223,7 @@ function closeTopMore() {
 }
 
 function switchView(view) {
+  if (view === "dashboard") view = "ops";
   document.body.dataset.view = view;
   document.body.classList.toggle("chat-mode", view === "run");
   document.body.classList.remove("sidebar-open");
@@ -229,7 +236,6 @@ function switchView(view) {
     const el = $("view-" + name);
     if (el) el.classList.toggle("hidden", name !== view);
   });
-  if (view === "dashboard") loadDashboard().catch(console.error);
   if (view === "settings") {
     loadSettingsInfo().catch(console.error);
     loadUsers().catch(() => {});
@@ -238,10 +244,28 @@ function switchView(view) {
   if (view === "capabilities") {
     loadSkills().catch(console.error);
     loadPacks().catch(console.error);
+    loadCatalog().catch(console.error);
   }
   if (view === "approvals") loadApprovals().catch(console.error);
-  if (view === "memory") loadMemory().catch(console.error);
+  if (view === "memory") {
+    loadMemory().catch(console.error);
+    loadDataSources().catch(console.error);
+  }
   if (view === "evals") loadEvals().catch(console.error);
+  refreshApprovalBadge().catch(() => {});
+}
+
+async function refreshApprovalBadge() {
+  const badge = $("approval-badge");
+  if (!badge) return;
+  try {
+    const items = await api("/api/tasks/approvals/pending");
+    const n = Array.isArray(items) ? items.length : 0;
+    badge.hidden = n <= 0;
+    badge.textContent = n > 99 ? "99+" : String(n);
+  } catch {
+    badge.hidden = true;
+  }
 }
 
 function showLogin(show) {
@@ -1409,9 +1433,9 @@ async function loadDashboard() {
 
 async function loadOps() {
   const thr = getThresholds();
-  $("thresh-fail-rate").value = thr.fail_rate_warn;
-  $("thresh-pending").value = thr.pending_queue_warn;
-  $("thresh-approval").value = thr.approval_warn;
+  if ($("thresh-fail-rate")) $("thresh-fail-rate").value = thr.fail_rate_warn;
+  if ($("thresh-pending")) $("thresh-pending").value = thr.pending_queue_warn;
+  if ($("thresh-approval")) $("thresh-approval").value = thr.approval_warn;
 
   const [metrics, schedules, audit, monitor] = await Promise.all([
     api("/api/metrics/json"),
@@ -1419,20 +1443,31 @@ async function loadOps() {
     api("/api/audit?limit=200"),
     api("/api/monitor")
   ]);
+  await Promise.all([
+    loadDashboard().catch(console.error),
+    loadHosts().catch(console.error),
+    loadAiMonitor().catch(console.error),
+  ]);
   const c = metrics.counters || {};
-  $("metrics-panel").innerHTML = `
-    <div><span>运行时长</span><b>${Math.round(metrics.uptime_sec || 0)}s</b></div>
-    <div><span>模型调用</span><b>${c.llm_calls || 0}</b></div>
-    <div><span>输入 Token</span><b>${c.llm_prompt_tokens || 0}</b></div>
-    <div><span>输出 Token</span><b>${c.llm_completion_tokens || 0}</b></div>`;
+  if ($("metrics-panel")) {
+    $("metrics-panel").innerHTML = `
+      <div><span>运行时长</span><b>${Math.round(metrics.uptime_sec || 0)}s</b></div>
+      <div><span>模型调用</span><b>${c.llm_calls || 0}</b></div>
+      <div><span>输入 Token</span><b>${c.llm_prompt_tokens || 0}</b></div>
+      <div><span>输出 Token</span><b>${c.llm_completion_tokens || 0}</b></div>`;
+  }
 
-  $("monitor-components").innerHTML = (monitor.components || []).map((item) => `
-    <div class="health-item">
-      <span class="dot ${item.ok ? "ok" : "bad"}"></span>
-      <div class="meta"><b>${escapeHtml(item.name)}</b><small>${escapeHtml(item.detail || "")}</small></div>
-    </div>`).join("");
+  if ($("monitor-components")) {
+    $("monitor-components").innerHTML = (monitor.components || []).map((item) => `
+      <div class="health-item">
+        <span class="dot ${item.ok ? "ok" : "bad"}"></span>
+        <div class="meta"><b>${escapeHtml(item.name)}</b><small>${escapeHtml(item.detail || "")}</small></div>
+      </div>`).join("");
+  }
   renderResources("monitor-resources", monitor.resources);
-  $("monitor-hints").innerHTML = (monitor.hints || []).map((h) => `<li>${escapeHtml(h)}</li>`).join("");
+  if ($("monitor-hints")) {
+    $("monitor-hints").innerHTML = (monitor.hints || []).map((h) => `<li>${escapeHtml(h)}</li>`).join("");
+  }
 
   if (window.AWPagedList) {
     window.AWPagedList.set("schedule-list", schedules, {
@@ -1507,18 +1542,45 @@ function openModelDialog(model) {
   $("model-dialog").showModal();
 }
 
-function openAgentDialog(agent) {
+function renderChipPicks(containerId, hiddenId, options, selected) {
+  const box = $(containerId);
+  const hidden = $(hiddenId);
+  if (!box || !hidden) return;
+  const selectedSet = new Set(selected || []);
+  box.innerHTML = (options || []).map((opt) => {
+    const id = typeof opt === "string" ? opt : opt.id;
+    const label = typeof opt === "string" ? opt : (opt.label || opt.id);
+    const on = selectedSet.has(id);
+    return `<button type="button" class="chip ${on ? "on" : ""}" data-chip="${escapeHtml(id)}">${escapeHtml(label)}</button>`;
+  }).join("") || `<span class="hint">${escapeHtml(box.dataset.empty || "暂无选项")}</span>`;
+  const sync = () => {
+    const vals = [...box.querySelectorAll(".chip.on")].map((el) => el.dataset.chip);
+    hidden.value = vals.join(", ");
+  };
+  box.querySelectorAll(".chip").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      btn.classList.toggle("on");
+      sync();
+    });
+  });
+  sync();
+}
+
+async function openAgentDialog(agent) {
   $("agent-dialog-title").textContent = agent ? "编辑助手" : "新建助手";
   $("agent-id").value = agent?.id || "";
   $("agent-name").value = agent?.name || "";
   $("agent-desc").value = agent?.description || "";
   $("agent-prompt").value = agent?.system_prompt || "";
   $("agent-enabled").checked = agent ? !!agent.enabled : true;
-  $("agent-tools").value = (agent?.tool_allowlist || []).join(", ");
-  if ($("agent-skills")) {
-    $("agent-skills").value = (agent?.skill_ids || []).join(", ");
-  }
   fillModelSelect(agent?.model_config_id || "");
+  try {
+    if (!skills.length) await loadSkills();
+  } catch { /* ignore */ }
+  const toolNames = (tools || []).map((t) => t.name).filter(Boolean);
+  const skillNames = (skills || []).map((s) => s.id || s.name).filter(Boolean);
+  renderChipPicks("agent-tools-picks", "agent-tools", toolNames, agent?.tool_allowlist || []);
+  renderChipPicks("agent-skills-picks", "agent-skills", skillNames, agent?.skill_ids || []);
   $("agent-dialog").showModal();
 }
 
@@ -1643,20 +1705,32 @@ document.addEventListener("keydown", (event) => {
 });
 
 $("refresh-ops")?.addEventListener("click", () => loadOps().catch(console.error));
-$("refresh-dashboard")?.addEventListener("click", () => loadDashboard().catch(console.error));
-$("goto-workbench")?.addEventListener("click", () => switchView("run"));
 $("goto-run-from-dash")?.addEventListener("click", () => switchView("run"));
 $("goto-schedules")?.addEventListener("click", () => {
   switchView("ops");
   document.querySelector('.ops-tabs [data-ops="schedules"]')?.click();
 });
+$("approval-badge")?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  switchView("approvals");
+});
 
 document.querySelectorAll(".ops-tabs .tab").forEach((btn) => {
   btn.addEventListener("click", () => {
     document.querySelectorAll(".ops-tabs .tab").forEach((t) => t.classList.toggle("active", t === btn));
-    ["schedules", "monitor", "audit"].forEach((name) => {
+    ["overview", "hosts", "ai", "schedules", "monitor", "audit"].forEach((name) => {
       $("ops-" + name)?.classList.toggle("hidden", name !== btn.dataset.ops);
     });
+  });
+});
+
+document.querySelectorAll(".memory-tabs .tab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".memory-tabs .tab").forEach((t) => t.classList.toggle("active", t === btn));
+    ["notes", "sources"].forEach((name) => {
+      $("memory-" + name)?.classList.toggle("hidden", name !== btn.dataset.memory);
+    });
+    if (btn.dataset.memory === "sources") loadDataSources().catch(console.error);
   });
 });
 
@@ -1788,6 +1862,125 @@ $("agent-form").addEventListener("submit", async (event) => {
   }
 });
 
+$("new-datasource-btn")?.addEventListener("click", () => openDatasourceDialog(null));
+$("ds-test-btn")?.addEventListener("click", async () => {
+  const btn = $("ds-test-btn");
+  setConnTestStatus("ds-test-status", "pending", "正在测试连接…");
+  if (btn) btn.disabled = true;
+  try {
+    const tables = ($("ds-tables").value || "").split(",").map((x) => x.trim()).filter(Boolean);
+    const payload = {
+      id: $("ds-id").value || null,
+      kind: $("ds-kind").value,
+      dsn: $("ds-dsn").value.trim(),
+      table_allowlist: tables,
+      ssh_host_id: $("ds-ssh-host").value || null,
+      remote_host: $("ds-remote-host").value.trim() || "127.0.0.1",
+      remote_port: Number($("ds-remote-port").value || 5432),
+    };
+    const res = await api("/api/connector-tests/datasource", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    setConnTestStatus("ds-test-status", res.ok ? "ok" : "bad", res.detail || (res.ok ? "连接成功" : "连接失败"));
+  } catch (error) {
+    setConnTestStatus("ds-test-status", "bad", error.message || "连接失败");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+$("datasource-form")?.addEventListener("submit", async (event) => {
+  if (event.submitter?.value === "cancel") return;
+  event.preventDefault();
+  const id = $("ds-id").value;
+  const tables = ($("ds-tables").value || "").split(",").map((x) => x.trim()).filter(Boolean);
+  const payload = {
+    name: $("ds-name").value.trim(),
+    kind: $("ds-kind").value,
+    table_allowlist: tables,
+    ssh_host_id: $("ds-ssh-host").value || null,
+    remote_host: $("ds-remote-host").value.trim() || "127.0.0.1",
+    remote_port: Number($("ds-remote-port").value || 5432),
+    description: $("ds-desc").value.trim(),
+    enabled: $("ds-enabled").checked,
+  };
+  const dsn = $("ds-dsn").value.trim();
+  try {
+    if (id) {
+      if (dsn) payload.dsn = dsn;
+      await api(`/api/data-sources/${id}`, { method: "PATCH", body: JSON.stringify(payload) });
+    } else {
+      payload.dsn = dsn;
+      await api("/api/data-sources", { method: "POST", body: JSON.stringify(payload) });
+    }
+    $("datasource-dialog").close();
+    await loadDataSources();
+  } catch (error) {
+    alert(error.message);
+  }
+});
+
+$("new-host-btn")?.addEventListener("click", () => openHostDialog(null));
+$("host-test-btn")?.addEventListener("click", async () => {
+  const btn = $("host-test-btn");
+  const host = ($("host-addr").value || "").trim();
+  if (!host) {
+    setConnTestStatus("host-test-status", "bad", "请先填写 Host");
+    return;
+  }
+  setConnTestStatus("host-test-status", "pending", "正在测试 SSH 连接…");
+  if (btn) btn.disabled = true;
+  try {
+    const payload = {
+      id: $("host-id").value || null,
+      host,
+      port: Number($("host-port").value || 22),
+      username: ($("host-user").value || "root").trim(),
+      auth_type: $("host-auth-type").value,
+      secret: ($("host-secret").value || "").trim(),
+    };
+    const res = await api("/api/connector-tests/host", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    setConnTestStatus("host-test-status", res.ok ? "ok" : "bad", res.detail || (res.ok ? "连接成功" : "连接失败"));
+  } catch (error) {
+    setConnTestStatus("host-test-status", "bad", error.message || "连接失败");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+$("host-form")?.addEventListener("submit", async (event) => {
+  if (event.submitter?.value === "cancel") return;
+  event.preventDefault();
+  const id = $("host-id").value;
+  const payload = {
+    name: $("host-name").value.trim(),
+    host: $("host-addr").value.trim(),
+    port: Number($("host-port").value || 22),
+    username: $("host-user").value.trim() || "root",
+    auth_type: $("host-auth-type").value,
+    check_allowlist: ($("host-checks").value || "").split(",").map((x) => x.trim()).filter(Boolean),
+    tags: ($("host-tags").value || "").split(",").map((x) => x.trim()).filter(Boolean),
+    description: $("host-desc").value.trim(),
+    enabled: $("host-enabled").checked,
+  };
+  const secret = $("host-secret").value.trim();
+  try {
+    if (id) {
+      if (secret) payload.secret = secret;
+      await api(`/api/hosts/${id}`, { method: "PATCH", body: JSON.stringify(payload) });
+    } else {
+      payload.secret = secret;
+      await api("/api/hosts", { method: "POST", body: JSON.stringify(payload) });
+    }
+    $("host-dialog").close();
+    await loadHosts();
+  } catch (error) {
+    alert(error.message);
+  }
+});
+
 $("new-tool-btn").addEventListener("click", () => openToolDialog(null));
 $("tool-form").addEventListener("submit", async (event) => {
   if (event.submitter?.value === "cancel") return;
@@ -1871,10 +2064,12 @@ async function loadApprovals() {
         btn.addEventListener("click", async () => {
           await api(`/api/tasks/approvals/${btn.dataset.id}/decide?approve=${btn.dataset.decide === "1"}`, { method: "POST" });
           await loadApprovals();
+          await refreshApprovalBadge();
         });
       });
     },
   });
+  await refreshApprovalBadge();
 }
 
 async function loadMemory(q = "") {
@@ -1928,6 +2123,205 @@ async function loadEvals() {
         </div>`).join("");
     },
   });
+}
+
+let hostOptionsCache = [];
+
+async function fillDatasourceHostSelect(selected) {
+  const sel = $("ds-ssh-host");
+  if (!sel) return;
+  try {
+    const data = await api("/api/hosts");
+    hostOptionsCache = data.items || [];
+  } catch {
+    hostOptionsCache = [];
+  }
+  sel.innerHTML = `<option value="">不使用</option>` + hostOptionsCache.map((h) =>
+    `<option value="${escapeHtml(h.id)}" ${selected === h.id ? "selected" : ""}>${escapeHtml(h.name)} (${escapeHtml(h.host)})</option>`
+  ).join("");
+}
+
+function setConnTestStatus(elId, state, text) {
+  const el = $(elId);
+  if (!el) return;
+  if (!state) {
+    el.hidden = true;
+    el.className = "conn-test-status";
+    el.textContent = "";
+    return;
+  }
+  el.hidden = false;
+  el.className = `conn-test-status ${state}`;
+  el.textContent = text || "";
+}
+
+function openDatasourceDialog(row) {
+  $("datasource-dialog-title").textContent = row ? "编辑数据源" : "添加数据源";
+  $("ds-id").value = row?.id || "";
+  $("ds-name").value = row?.name || "";
+  $("ds-kind").value = row?.kind || "sqlite";
+  $("ds-dsn").value = "";
+  $("ds-tables").value = (row?.table_allowlist || []).join(", ");
+  $("ds-remote-host").value = row?.remote_host || "127.0.0.1";
+  $("ds-remote-port").value = row?.remote_port || 5432;
+  $("ds-desc").value = row?.description || "";
+  $("ds-enabled").checked = row ? !!row.enabled : true;
+  setConnTestStatus("ds-test-status", null);
+  fillDatasourceHostSelect(row?.ssh_host_id || "").then(() => {
+    $("datasource-dialog").showModal();
+  });
+}
+
+async function loadDataSources() {
+  const items = await api("/api/data-sources");
+  if (!window.AWPagedList) return;
+  window.AWPagedList.set("datasources-list", items, {
+    placeholder: "检索数据源…",
+    empty: "暂无数据源。添加后可用 Data Analyst 助手只读查询。",
+    filter: (r, q) => `${r.name} ${r.kind} ${r.description || ""}`.toLowerCase().includes(q),
+    renderItems: (rows, el) => {
+      el.innerHTML = rows.map((r) => `
+        <div class="manage-item">
+          <div>
+            <b>${escapeHtml(r.name)}</b>
+            <small>${escapeHtml(r.kind)} · 表 ${(r.table_allowlist || []).join(", ") || "（未配置白名单）"} · ${r.enabled ? "启用" : "停用"}</small>
+            <small>${escapeHtml(r.description || "")}${r.ssh_host_id ? " · 经 SSH 隧道" : ""}</small>
+          </div>
+          <div class="manage-actions">
+            <button class="ghost" data-test-ds="${escapeHtml(r.id)}">测连通</button>
+            <button class="ghost" data-edit-ds="${escapeHtml(r.id)}">编辑</button>
+            <button class="ghost danger" data-del-ds="${escapeHtml(r.id)}">删除</button>
+          </div>
+        </div>`).join("");
+    },
+    bind: (el) => {
+      el.querySelectorAll("[data-edit-ds]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const row = items.find((x) => x.id === btn.dataset.editDs);
+          openDatasourceDialog(row);
+        });
+      });
+      el.querySelectorAll("[data-test-ds]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            const res = await api(`/api/data-sources/${btn.dataset.testDs}/test`, { method: "POST", body: "{}" });
+            alert((res.ok ? "成功\n" : "失败\n") + (res.detail || ""));
+          } catch (e) { alert(e.message); }
+        });
+      });
+      el.querySelectorAll("[data-del-ds]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          if (!confirm("删除该数据源？")) return;
+          await api(`/api/data-sources/${btn.dataset.delDs}`, { method: "DELETE" });
+          await loadDataSources();
+        });
+      });
+    },
+  });
+}
+
+function openHostDialog(row) {
+  $("host-dialog-title").textContent = row ? "编辑主机" : "添加主机";
+  $("host-id").value = row?.id || "";
+  $("host-name").value = row?.name || "";
+  $("host-addr").value = row?.host || "";
+  $("host-port").value = row?.port || 22;
+  $("host-user").value = row?.username || "root";
+  $("host-auth-type").value = row?.auth_type || "key";
+  $("host-secret").value = "";
+  $("host-checks").value = (row?.check_allowlist || ["uptime", "disk", "memory", "load"]).join(",");
+  $("host-tags").value = (row?.tags || []).join(",");
+  $("host-desc").value = row?.description || "";
+  $("host-enabled").checked = row ? !!row.enabled : true;
+  setConnTestStatus("host-test-status", null);
+  $("host-dialog").showModal();
+}
+
+async function loadHosts() {
+  const data = await api("/api/hosts");
+  const items = data.items || [];
+  hostOptionsCache = items;
+  if (!window.AWPagedList || !$("hosts-list")) return;
+  window.AWPagedList.set("hosts-list", items, {
+    placeholder: "检索主机…",
+    empty: "暂无主机。添加后可用 Ops Watcher 巡检，或给数据源做 SSH 跳板。",
+    filter: (r, q) => `${r.name} ${r.host} ${r.username} ${(r.tags || []).join(" ")}`.toLowerCase().includes(q),
+    renderItems: (rows, el) => {
+      el.innerHTML = rows.map((r) => {
+        const st = r.last_status || {};
+        const ok = st.ok;
+        const status = r.last_checked_at
+          ? (ok ? "最近巡检正常" : "最近巡检异常")
+          : "尚未巡检";
+        return `
+        <div class="manage-item">
+          <div>
+            <b>${escapeHtml(r.name)}</b>
+            <small>${escapeHtml(r.username)}@${escapeHtml(r.host)}:${r.port} · ${r.enabled ? "启用" : "停用"}</small>
+            <small>${escapeHtml(status)}${r.last_checked_at ? " · " + escapeHtml(formatDateTime(r.last_checked_at)) : ""}</small>
+          </div>
+          <div class="manage-actions">
+            <button class="primary" data-probe-host="${escapeHtml(r.id)}">巡检</button>
+            <button class="ghost" data-edit-host="${escapeHtml(r.id)}">编辑</button>
+            <button class="ghost danger" data-del-host="${escapeHtml(r.id)}">删除</button>
+          </div>
+        </div>`;
+      }).join("");
+    },
+    bind: (el) => {
+      el.querySelectorAll("[data-probe-host]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          btn.disabled = true;
+          try {
+            const res = await api(`/api/hosts/${btn.dataset.probeHost}/probe`, { method: "POST", body: "{}" });
+            const lines = Object.entries(res.checks || {}).map(([k, v]) => `${k}: ${v.ok ? "OK" : "FAIL"}\n${v.output || ""}`);
+            alert((res.ok ? "巡检完成\n\n" : "巡检有失败\n\n") + lines.join("\n\n"));
+            await loadHosts();
+          } catch (e) { alert(e.message); }
+          finally { btn.disabled = false; }
+        });
+      });
+      el.querySelectorAll("[data-edit-host]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          openHostDialog(items.find((x) => x.id === btn.dataset.editHost));
+        });
+      });
+      el.querySelectorAll("[data-del-host]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          if (!confirm("删除该主机？")) return;
+          await api(`/api/hosts/${btn.dataset.delHost}`, { method: "DELETE" });
+          await loadHosts();
+        });
+      });
+    },
+  });
+}
+
+async function loadAiMonitor() {
+  if (!$("ai-totals")) return;
+  const data = await api("/api/ai-monitor");
+  const t = data.totals || {};
+  $("ai-totals").innerHTML = `
+    <div><span>模型调用</span><b>${t.llm_calls || 0}</b></div>
+    <div><span>Token</span><b>${(t.prompt_tokens || 0) + (t.completion_tokens || 0)}</b></div>
+    <div><span>工具调用</span><b>${t.tool_calls || 0}</b></div>
+    <div><span>工具失败</span><b>${t.tool_fail || 0}</b></div>
+    <div><span>助手回合</span><b>${t.agent_turns || 0}</b></div>`;
+  $("ai-agents").innerHTML = (data.agents || []).map((a) => `
+    <div class="manage-item"><div>
+      <b>${escapeHtml(a.name)}</b>
+      <small>回合 ${a.turns || 0} · 工具 ${a.tool_calls || 0} · 失败 ${a.tool_fail || 0}</small>
+    </div></div>`).join("") || '<div class="empty">暂无助手用量</div>';
+  $("ai-tools").innerHTML = (data.tools || []).map((a) => `
+    <div class="manage-item"><div>
+      <b>${escapeHtml(a.name)}</b>
+      <small>调用 ${a.calls || 0} · 失败 ${a.fail || 0}</small>
+    </div></div>`).join("") || '<div class="empty">暂无工具用量</div>';
+  $("ai-recent").innerHTML = (data.recent_by_agent || []).map((a) => `
+    <div class="manage-item"><div>
+      <b>${escapeHtml(a.name)}</b>
+      <small>完成 ${a.completed || 0} · 失败 ${a.failed || 0} · 进行中 ${a.running || 0}</small>
+    </div></div>`).join("") || '<div class="empty">暂无近期任务</div>';
 }
 
 function openUserDialog(user) {
@@ -2557,10 +2951,15 @@ $("chat-images")?.addEventListener("change", async () => {
       document.querySelector(".workspace-col")?.classList.add("welcome-mode");
     }
     renderTemplates();
+    refreshApprovalBadge().catch(() => {});
     setInterval(() => {
       loadTasks().catch(() => {});
-      const dash = $("view-dashboard");
-      if (dash && !dash.classList.contains("hidden")) loadDashboard().catch(() => {});
+      refreshApprovalBadge().catch(() => {});
+      const ops = $("view-ops");
+      if (ops && !ops.classList.contains("hidden")) {
+        loadDashboard().catch(() => {});
+        loadAiMonitor().catch(() => {});
+      }
     }, 8000);
   } catch (error) {
     $("connection-state").textContent = "服务离线或未授权";

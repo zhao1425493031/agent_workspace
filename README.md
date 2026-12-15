@@ -1,4 +1,4 @@
-# Agent Workspace v3.2
+# Agent Workspace v3.3
 
 个人/单组织可部署的 **多 Agent 企业工作台** + **Capability Pack 能力平台**。
 
@@ -6,7 +6,8 @@
 
 - 登录账号（admin/operator/viewer）+ API Token + 可选 OIDC
 - 任务/记忆按 `created_by` 隔离；真正 `require_roles`
-- **Capability Packs**：`web-ship` / `video-gen` / `video-edit`（Skill↔Agent 绑定）
+- **Capability Packs**：`web-ship` / `video-gen` / `video-edit` / `data-query` / `infra-watch`
+- **只读数据源**（本地/SSH 隧道）+ **SSH 主机巡检** + **AI 运行监控**
 - 多步 tool-calling / handoff / spawn_agents、流式输出、HITL、向量记忆
 - Worker 可拆分（`RUN_MODE`）+ **media-worker**；Redis 限流、出站 allowlist、配额、审计
 - Alembic 迁移、Docker Compose（api/worker/media/postgres/redis）、GitHub Actions CI
@@ -47,9 +48,12 @@ python -m backend.workers.media
 |------|------|
 | 能力包 | `GET/POST /api/packs*` |
 | 登录 / OIDC | `POST /api/auth/login` · `GET /api/auth/oidc/login` |
-| 总览 | `GET /api/dashboard` |
-| 审批 | `GET /api/tasks/approvals/pending` |
-| 知识库 | `/api/memory` |
+| 运维总览 | `GET /api/dashboard` · UI「运维监控」 |
+| 数据源 | `/api/data-sources*` · UI「知识与记忆 → 数据源」 |
+| SSH 主机 | `/api/hosts*` · UI「运维监控 → 主机」 |
+| AI 监控 | `GET /api/ai-monitor` |
+| 审批 | `GET /api/tasks/approvals/pending`（工作台角标） |
+| 知识记忆 | `/api/memory` |
 | 评测 | `python evals/run_eval.py` |
 | 监控 | `GET /api/monitor` · `GET /api/metrics`（需鉴权） |
 | 分享 | `/share.html?token=` |

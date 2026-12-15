@@ -7,9 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/assets/css/app.css?v=3.2.11">
-  <link rel="stylesheet" href="/assets/css/workspace.css?v=3.2.11">
-  <link rel="stylesheet" href="/assets/css/timeline.css?v=3.2.16">
+  <link rel="stylesheet" href="/assets/css/app.css?v=3.3.3">
+  <link rel="stylesheet" href="/assets/css/workspace.css?v=3.3.3">
+  <link rel="stylesheet" href="/assets/css/timeline.css?v=3.3.3">
 </head>
 <body>
   <div id="login-layer" class="login-layer hidden" inert>
@@ -64,61 +64,35 @@
           <span id="current-user">未登录</span>
           <button class="ghost tiny" id="logout-btn" type="button" hidden>退出</button>
         </div>
-        <small>v3.2.0</small>
+        <small>v3.3.0</small>
       </div>
     </aside>
 
     <div class="main-shell">
       <header class="app-topbar">
         <nav class="top-nav" aria-label="应用导航">
-          <button class="top-nav-btn active" data-view="run" type="button">工作台</button>
-          <button class="top-nav-btn" data-view="approvals" type="button">审批</button>
-          <button class="top-nav-btn" data-view="memory" type="button">知识库</button>
-          <button class="top-nav-btn" data-view="dashboard" type="button">总览</button>
+          <button class="top-nav-btn active" data-view="run" type="button">
+            工作台
+            <span id="approval-badge" class="nav-badge" hidden>0</span>
+          </button>
+          <button class="top-nav-btn" data-view="memory" type="button">知识与记忆</button>
+          <button class="top-nav-btn" data-view="ops" type="button">运维监控</button>
           <div class="top-more" id="top-more">
-            <button class="top-more-toggle" id="top-more-toggle" type="button" aria-haspopup="menu" aria-expanded="false">更多</button>
+            <button class="top-more-toggle" id="top-more-toggle" type="button" aria-haspopup="menu" aria-expanded="false">管理</button>
             <div class="top-more-menu" id="top-more-menu" role="menu">
+              <div class="menu-group-label">能力</div>
+              <button class="top-nav-btn" data-view="capabilities" type="button" role="menuitem">助手与技能</button>
+              <div class="menu-group-label">系统</div>
+              <button class="top-nav-btn" data-view="settings" type="button" role="menuitem">模型与账号</button>
               <button class="top-nav-btn" data-view="evals" type="button" role="menuitem">评测</button>
-              <button class="top-nav-btn" data-view="ops" type="button" role="menuitem">运营中心</button>
-              <button class="top-nav-btn" data-view="capabilities" type="button" role="menuitem">助手与能力</button>
-              <button class="top-nav-btn" data-view="settings" type="button" role="menuitem">设置</button>
+              <button class="top-nav-btn" data-view="approvals" type="button" role="menuitem">全部审批</button>
             </div>
           </div>
         </nav>
       </header>
       <div class="main-views">
 
-    <section id="view-dashboard" class="stage manage-stage hidden">
-      <div class="manage-wrap dash-wrap">
-        <div class="col-head">
-          <div>
-            <p class="eyebrow">Dashboard</p>
-            <h2>运营总览</h2>
-          </div>
-          <div class="head-actions">
-            <button class="ghost" id="refresh-dashboard" type="button">刷新</button>
-            <button class="primary" id="goto-workbench" type="button">去工作台</button>
-          </div>
-        </div>
-        <div id="dash-alerts" class="dash-alerts"></div>
-        <div class="dash-kpis" id="dash-kpis"></div>
-        <div id="dash-resources" class="resource-grid"></div>
-        <div class="dash-grid">
-          <div class="panel">
-            <div class="col-head"><h3>服务健康</h3></div>
-            <div id="dash-health" class="health-list"></div>
-          </div>
-          <div class="panel">
-            <div class="col-head"><h3>启用中的定时</h3><button class="ghost tiny" id="goto-schedules" type="button">管理</button></div>
-            <div id="dash-schedules" class="manage-list tight"></div>
-          </div>
-          <div class="panel grow">
-            <div class="col-head"><h3>最近任务</h3><button class="ghost tiny" id="goto-run-from-dash" type="button">全部</button></div>
-            <div id="dash-recent" class="manage-list tight"></div>
-          </div>
-        </div>
-      </div>
-    </section>
+    <section id="view-dashboard" class="stage manage-stage hidden" hidden aria-hidden="true"></section>
 
     <section id="view-approvals" class="stage manage-stage hidden">
       <div class="manage-wrap">
@@ -137,26 +111,43 @@
       <div class="manage-wrap">
         <div class="col-head">
           <div>
-            <p class="eyebrow">知识库</p>
-            <h2>任务记忆</h2>
+            <p class="eyebrow">知识与记忆</p>
+            <h2>给 AI 的材料</h2>
           </div>
           <button class="ghost" id="refresh-memory" type="button">刷新</button>
         </div>
-        <div class="panel" style="margin-bottom:12px">
-          <div class="composer-row">
-            <input id="memory-query" placeholder="搜索记忆…">
-            <button class="primary" id="memory-search-btn" type="button">搜索</button>
-          </div>
+        <div class="cap-tabs memory-tabs">
+          <button class="tab active" data-memory="notes" type="button">任务记忆</button>
+          <button class="tab" data-memory="sources" type="button">数据源</button>
         </div>
-        <div class="panel" style="margin-bottom:12px">
-          <h3>手工新增</h3>
-          <input id="memory-title" placeholder="标题">
-          <textarea id="memory-summary" rows="3" placeholder="摘要内容" style="margin-top:8px"></textarea>
-          <div class="composer-row" style="margin-top:8px">
-            <button class="primary" id="memory-add-btn" type="button">添加</button>
+        <div id="memory-notes" class="memory-pane">
+          <p class="hint">任务完成后的经验摘要，供后续对话检索。不是企业文档库。</p>
+          <div class="panel" style="margin-bottom:12px">
+            <div class="composer-row">
+              <input id="memory-query" placeholder="搜索记忆…">
+              <button class="primary" id="memory-search-btn" type="button">搜索</button>
+            </div>
           </div>
+          <div class="panel" style="margin-bottom:12px">
+            <h3>手工新增</h3>
+            <input id="memory-title" placeholder="标题">
+            <textarea id="memory-summary" rows="3" placeholder="摘要内容" style="margin-top:8px"></textarea>
+            <div class="composer-row" style="margin-top:8px">
+              <button class="primary" id="memory-add-btn" type="button">添加</button>
+            </div>
+          </div>
+          <div id="memory-list" class="manage-list"></div>
         </div>
-        <div id="memory-list" class="manage-list"></div>
+        <div id="memory-sources" class="memory-pane hidden">
+          <div class="col-head">
+            <div>
+              <h3>只读数据源</h3>
+              <p class="hint">登记本地库或经 SSH 隧道的远端库。AI 仅可 SELECT 白名单表。</p>
+            </div>
+            <button class="primary" id="new-datasource-btn" type="button">添加数据源</button>
+          </div>
+          <div id="datasources-list" class="manage-list"></div>
+        </div>
       </div>
     </section>
 
@@ -322,18 +313,73 @@
       <div class="manage-wrap ops-wrap">
         <div class="col-head">
           <div>
-            <p class="eyebrow">运营</p>
-            <h2>定时 · 监控 · 审计</h2>
+            <p class="eyebrow">运维监控</p>
+            <h2>平台 · 主机 · AI · 定时</h2>
           </div>
           <button class="ghost" id="refresh-ops" type="button">刷新</button>
         </div>
         <div class="ops-tabs cap-tabs">
-          <button class="tab active" data-ops="schedules" type="button">定时任务</button>
-          <button class="tab" data-ops="monitor" type="button">监控设定</button>
-          <button class="tab" data-ops="audit" type="button">审计日志</button>
+          <button class="tab active" data-ops="overview" type="button">总览</button>
+          <button class="tab" data-ops="hosts" type="button">主机</button>
+          <button class="tab" data-ops="ai" type="button">AI 运行</button>
+          <button class="tab" data-ops="schedules" type="button">定时任务</button>
+          <button class="tab" data-ops="monitor" type="button">阈值</button>
+          <button class="tab" data-ops="audit" type="button">审计</button>
         </div>
 
-        <div id="ops-schedules" class="ops-pane">
+        <div id="ops-overview" class="ops-pane">
+          <div id="dash-alerts" class="dash-alerts"></div>
+          <div class="dash-kpis" id="dash-kpis"></div>
+          <div id="dash-resources" class="resource-grid"></div>
+          <div class="dash-grid">
+            <div class="panel">
+              <div class="col-head"><h3>服务健康</h3></div>
+              <div id="dash-health" class="health-list"></div>
+            </div>
+            <div class="panel">
+              <div class="col-head"><h3>启用中的定时</h3><button class="ghost tiny" id="goto-schedules" type="button">管理</button></div>
+              <div id="dash-schedules" class="manage-list tight"></div>
+            </div>
+            <div class="panel grow">
+              <div class="col-head"><h3>最近任务</h3><button class="ghost tiny" id="goto-run-from-dash" type="button">全部</button></div>
+              <div id="dash-recent" class="manage-list tight"></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="ops-hosts" class="ops-pane hidden">
+          <div class="col-head">
+            <div>
+              <h3>SSH 主机</h3>
+              <p class="hint">仅可执行预置巡检项，不能任意 shell。密钥优先。</p>
+            </div>
+            <button class="primary" id="new-host-btn" type="button">添加主机</button>
+          </div>
+          <div id="hosts-list" class="manage-list"></div>
+        </div>
+
+        <div id="ops-ai" class="ops-pane hidden">
+          <div class="panel" style="margin-bottom:12px">
+            <h3>进程内 AI 用量</h3>
+            <div id="ai-totals" class="kv"></div>
+          </div>
+          <div class="ops-grid">
+            <div class="panel">
+              <h3>按助手</h3>
+              <div id="ai-agents" class="manage-list tight"></div>
+            </div>
+            <div class="panel">
+              <h3>按工具</h3>
+              <div id="ai-tools" class="manage-list tight"></div>
+            </div>
+            <div class="panel grow">
+              <h3>近期任务按助手</h3>
+              <div id="ai-recent" class="manage-list tight"></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="ops-schedules" class="ops-pane hidden">
           <div class="panel">
             <h3>新建定时</h3>
             <div class="preset-row" id="cron-presets">
@@ -398,6 +444,16 @@
 
     <section id="view-capabilities" class="stage manage-stage hidden">
       <div class="manage-wrap">
+        <div class="panel cap-guide" style="margin-bottom:12px">
+          <h3>怎么关联与优化</h3>
+          <ol class="guide-list">
+            <li><b>能力包</b>：一键安装 Skill + 助手 + 推荐工具（推荐先点「安装全部内置包」）。</li>
+            <li><b>技能 (Skill)</b>：`skills/*/SKILL.md` 是给模型看的 SOP；在助手里勾选绑定。</li>
+            <li><b>助手 (Agent)</b>：系统提示词 + 工具白名单 + Skill 绑定；工作台选助手发任务。</li>
+            <li><b>工具</b>：真正可执行的动作；白名单为空=全部（难控，建议收窄）。</li>
+            <li><b>优化</b>：改 SKILL.md / 提示词 → 用「评测」回归；看「运维监控 → AI 运行」找失败工具。</li>
+          </ol>
+        </div>
         <div class="cap-tabs">
           <button class="tab active" data-cap="packs" type="button">能力包</button>
           <button class="tab" data-cap="skills" type="button">技能</button>
@@ -409,11 +465,11 @@
             <h3>Capability Packs</h3>
             <button class="primary" id="bootstrap-packs-btn" type="button">安装全部内置包</button>
           </div>
-          <p class="hint">能力包 = Skill + Agent + 工具策略。安装后写入助手与 skills/，可启用/禁用。</p>
+          <p class="hint">内置含 web-ship / video-* / data-query / infra-watch。安装后写入助手与 skills/。</p>
           <div id="packs-list" class="manage-list"></div>
         </div>
         <div id="cap-skills" class="cap-pane hidden">
-          <p class="hint">技能会按助手 skill_ids 注入；未绑定则注入全部（兼容旧行为）。</p>
+          <p class="hint">技能按助手绑定注入；未绑定则注入全部（兼容旧行为）。也可在仓库 `skills/` 目录追加 SKILL.md。</p>
           <div id="skills-list" class="manage-list"></div>
         </div>
         <div id="cap-agents" class="cap-pane hidden">
@@ -494,8 +550,12 @@
       <label>简介</label><input id="agent-desc">
       <label>系统提示词</label><textarea id="agent-prompt" rows="5"></textarea>
       <label>绑定模型</label><select id="agent-model"><option value="">默认模型</option></select>
-      <label>工具白名单（逗号分隔，空=全部）</label><input id="agent-tools" placeholder="handoff_to_agent,web_search,write_file">
-      <label>Skill 绑定（逗号分隔技能目录名，空=全部）</label><input id="agent-skills" placeholder="web-deliver,research-cite">
+      <label>工具白名单（不选=全部，建议收窄）</label>
+      <div id="agent-tools-picks" class="chip-picks" data-empty="加载工具…"></div>
+      <input type="hidden" id="agent-tools" value="">
+      <label>Skill 绑定（不选=全部）</label>
+      <div id="agent-skills-picks" class="chip-picks" data-empty="加载技能…"></div>
+      <input type="hidden" id="agent-skills" value="">
       <label class="check"><input id="agent-enabled" type="checkbox" checked> 启用</label>
       <div class="dialog-actions"><button class="ghost" value="cancel" type="button" data-dialog-cancel>取消</button><button class="primary" id="save-agent" value="default" type="submit">保存</button></div>
     </form>
@@ -512,6 +572,75 @@
       <label>Config JSON</label><textarea id="tool-config" rows="3">{}</textarea>
       <label class="check"><input id="tool-enabled" type="checkbox" checked> 启用</label>
       <div class="dialog-actions"><button class="ghost" value="cancel" type="button" data-dialog-cancel>取消</button><button class="primary" id="save-tool" value="default" type="submit">保存</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="datasource-dialog" class="connector-dialog">
+    <form method="dialog" id="datasource-form">
+      <div class="dialog-head"><h2 id="datasource-dialog-title">添加数据源</h2><button class="close" value="cancel" type="button" data-dialog-cancel>×</button></div>
+      <input type="hidden" id="ds-id">
+      <div class="form-grid">
+        <div class="field"><label for="ds-name">名称</label><input id="ds-name" required placeholder="如 orders-db"></div>
+        <div class="field"><label for="ds-kind">类型</label>
+          <select id="ds-kind">
+            <option value="sqlite">SQLite（本地路径）</option>
+            <option value="postgresql">PostgreSQL</option>
+            <option value="mysql">MySQL</option>
+          </select>
+        </div>
+        <div class="field span-2"><label for="ds-dsn">连接（SQLite 路径 / 其它 URL；编辑留空不改）</label>
+          <input id="ds-dsn" placeholder="postgresql://user:pass@host:5432/db">
+        </div>
+        <div class="field span-2"><label for="ds-tables">表白名单（逗号分隔）</label>
+          <input id="ds-tables" placeholder="users,orders">
+        </div>
+        <div class="field"><label for="ds-ssh-host">SSH 跳板</label>
+          <select id="ds-ssh-host"><option value="">不使用</option></select>
+        </div>
+        <div class="field inline-2">
+          <div><label for="ds-remote-host">隧道远端</label><input id="ds-remote-host" value="127.0.0.1"></div>
+          <div><label for="ds-remote-port">端口</label><input id="ds-remote-port" type="number" value="5432"></div>
+        </div>
+        <div class="field span-2"><label for="ds-desc">说明</label><input id="ds-desc"></div>
+        <div class="field span-2 row-check"><label class="check"><input id="ds-enabled" type="checkbox" checked> 启用</label></div>
+      </div>
+      <div id="ds-test-status" class="conn-test-status" hidden></div>
+      <div class="dialog-actions">
+        <button class="ghost" value="cancel" type="button" data-dialog-cancel>取消</button>
+        <button class="ghost" id="ds-test-btn" type="button">测试连接</button>
+        <button class="primary" value="default" type="submit">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="host-dialog" class="connector-dialog">
+    <form method="dialog" id="host-form">
+      <div class="dialog-head"><h2 id="host-dialog-title">添加主机</h2><button class="close" value="cancel" type="button" data-dialog-cancel>×</button></div>
+      <input type="hidden" id="host-id">
+      <div class="form-grid">
+        <div class="field"><label for="host-name">名称</label><input id="host-name" required placeholder="如 prod-web-1"></div>
+        <div class="field"><label for="host-addr">Host</label><input id="host-addr" required placeholder="IP 或域名"></div>
+        <div class="field"><label for="host-port">端口</label><input id="host-port" type="number" value="22"></div>
+        <div class="field"><label for="host-user">用户名</label><input id="host-user" value="root"></div>
+        <div class="field"><label for="host-auth-type">认证</label>
+          <select id="host-auth-type"><option value="key">私钥</option><option value="password">密码</option></select>
+        </div>
+        <div class="field"><label for="host-tags">标签</label><input id="host-tags" placeholder="prod,web"></div>
+        <div class="field span-2"><label for="host-secret">密钥 PEM / 密码（编辑留空不改）</label>
+          <textarea id="host-secret" rows="3" placeholder="密码明文，或粘贴私钥 PEM"></textarea>
+        </div>
+        <div class="field span-2"><label for="host-checks">巡检项</label>
+          <input id="host-checks" value="uptime,disk,memory,load" placeholder="uptime,disk,memory,load,docker,processes">
+        </div>
+        <div class="field span-2"><label for="host-desc">说明</label><input id="host-desc"></div>
+        <div class="field span-2 row-check"><label class="check"><input id="host-enabled" type="checkbox" checked> 启用</label></div>
+      </div>
+      <div id="host-test-status" class="conn-test-status" hidden></div>
+      <div class="dialog-actions">
+        <button class="ghost" value="cancel" type="button" data-dialog-cancel>取消</button>
+        <button class="ghost" id="host-test-btn" type="button">测试连接</button>
+        <button class="primary" value="default" type="submit">保存</button>
+      </div>
     </form>
   </dialog>
 
@@ -551,12 +680,12 @@
     </form>
   </dialog>
 
-  <script src="/assets/js/chat-ui.js?v=3.2.11"></script>
-  <script src="/assets/js/smooth-stream.js?v=3.2.11"></script>
-  <script src="/assets/js/timeline-ui.js?v=3.2.16"></script>
-  <script src="/assets/js/modules/auth.js?v=3.2.11"></script>
-  <script src="/assets/js/modules/paged-list.js?v=3.2.12"></script>
-  <script src="/assets/js/modules/settings-view.js?v=3.2.11"></script>
-  <script src="/assets/js/app.js?v=3.2.14"></script>
+  <script src="/assets/js/chat-ui.js?v=3.3.2"></script>
+  <script src="/assets/js/smooth-stream.js?v=3.3.2"></script>
+  <script src="/assets/js/timeline-ui.js?v=3.3.2"></script>
+  <script src="/assets/js/modules/auth.js?v=3.3.2"></script>
+  <script src="/assets/js/modules/paged-list.js?v=3.3.2"></script>
+  <script src="/assets/js/modules/settings-view.js?v=3.3.2"></script>
+  <script src="/assets/js/app.js?v=3.3.3"></script>
 </body>
 </html>

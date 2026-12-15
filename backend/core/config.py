@@ -35,7 +35,7 @@ class Settings(BaseSettings):
         return init_settings, dotenv_settings, env_settings, file_secret_settings
 
     app_name: str = "Agent Workspace"
-    app_version: str = "3.2.0"
+    app_version: str = "3.3.0"
     app_env: Literal["development", "production"] = "development"
     debug: bool = False
     secret_key: str = "dev-change-me-agent-workspace-secret"

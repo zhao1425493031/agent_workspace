@@ -3,7 +3,7 @@
   const markdown = window.WorkspaceChat.markdown;
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   const terminal = s => ["completed", "failed", "cancelled", "timed_out"].includes(s);
-  const names = {web_search:"检索资料", fetch_url:"阅读来源", write_file:"生成文件", read_file:"读取文件", list_dir:"查看工作目录", run_shell:"执行验证", spawn_agents:"并行协作", handoff_to_agent:"交接助手", ask_user:"等待你的回复", memory_search:"查找参考", memory_write:"保存记忆"};
+  const names = {web_search:"检索资料", fetch_url:"阅读来源", write_file:"生成文件", read_file:"读取文件", list_dir:"查看工作目录", run_shell:"执行验证", spawn_agents:"并行协作", handoff_to_agent:"交接助手", ask_user:"等待你的回复", memory_search:"查找参考", memory_write:"保存记忆", db_schema:"查看库结构", sql_query:"查询数据库", host_status:"主机巡检"};
   const normalized = t => { const s=String(t || ""); return /^\d{4}-\d\d-\d\dT/.test(s) && !/(Z|[+-]\d\d:\d\d)$/i.test(s) ? s+"Z" : s; };
   const stamp = t => { const n = Date.parse(normalized(t)); return Number.isFinite(n) ? n : 0; };
   const time = t => t ? new Date(normalized(t)).toLocaleTimeString("zh-CN", {hour:"2-digit", minute:"2-digit",timeZone:"Asia/Tokyo"}) : "";

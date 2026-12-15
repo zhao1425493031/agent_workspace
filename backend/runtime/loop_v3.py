@@ -41,6 +41,12 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
     from backend.runtime.agent_loop import _load_context, _tools_for_agent, _emit, _runtime_now_context
     settings = get_settings()
     ensure_sandbox()
+    try:
+        from backend.runtime.metrics import observe_agent_turn
+
+        observe_agent_turn(agent_name)
+    except Exception:  # noqa: BLE001
+        pass
     agent, model, db_tools = await _load_context(agent_name)
     if not model:
         raise LLMError("未配置可用模型，请在设置中添加模型")
@@ -270,11 +276,23 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
                         ok, result = False, "未获批准，未执行；不要重复请求同一操作。"
                         repeats[signature] = 2
                 failures = 0 if ok else failures + 1
+            try:
+                from backend.runtime.metrics import observe_tool
+
+                observe_tool(tool or "unknown", ok=ok, agent=agent_name or "")
+            except Exception:  # noqa: BLE001
+                pass
             messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": str(result)[:16000]})
             await _emit(task_id, "tool_result", tool + (" 完成" if ok else " 失败"), str(result)[:4000],
                 agent=agent_name, payload={"tool": tool, "ok": ok}, log_level="success" if ok else "warn")
         if transfer:
             agent_name, agent, model, db_tools, brief = transfer
+            try:
+                from backend.runtime.metrics import observe_agent_turn
+
+                observe_agent_turn(agent_name)
+            except Exception:  # noqa: BLE001
+                pass
             allowed, schemas, mcp = _tools_for_agent(agent, db_tools)
             messages[0] = {"role": "system", "content": prompt()}
             messages.append({"role": "user", "content": "交接说明（保留上述原始需求和证据）：\n" + str(brief)})

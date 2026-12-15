@@ -294,6 +294,61 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "required": [],
         },
     },
+    {
+        "name": "db_schema",
+        "description": (
+            "查看已登记只读数据源的表白名单与列结构。"
+            "先 list 清楚再 sql_query。需指定 source_name 或 source_id。"
+        ),
+        "risk_level": "read",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "source_name": {"type": "string", "description": "数据源名称"},
+                "source_id": {"type": "string", "description": "数据源 ID"},
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "sql_query",
+        "description": (
+            "对已登记只读数据源执行 SELECT/WITH（表白名单内）。"
+            "禁止写操作。可经 SSH 隧道访问远端库。"
+        ),
+        "risk_level": "read",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "source_name": {"type": "string"},
+                "source_id": {"type": "string"},
+                "sql": {"type": "string", "description": "只读 SQL"},
+                "limit": {"type": "integer", "description": "最大行数，默认 50"},
+            },
+            "required": ["sql"],
+        },
+    },
+    {
+        "name": "host_status",
+        "description": (
+            "对预登记 SSH 主机执行白名单巡检（uptime/disk/memory/load/docker/processes）。"
+            "不能执行任意命令。"
+        ),
+        "risk_level": "read",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "host_name": {"type": "string"},
+                "host_id": {"type": "string"},
+                "checks": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "可选检查项子集",
+                },
+            },
+            "required": [],
+        },
+    },
 ]
 
 BUILTIN_TOOL_NAMES = {t["name"] for t in TOOL_DEFINITIONS}
@@ -551,6 +606,21 @@ async def execute_tool(
         from backend.runtime.tools.media_tools import video_generate
 
         return await video_generate(task_id, arguments)
+
+    if name == "db_schema":
+        from backend.runtime.tools.db_tools import db_schema
+
+        return await db_schema(task_id, arguments)
+
+    if name == "sql_query":
+        from backend.runtime.tools.db_tools import sql_query
+
+        return await sql_query(task_id, arguments)
+
+    if name == "host_status":
+        from backend.runtime.tools.host_tools import host_status
+
+        return await host_status(task_id, arguments)
 
     if name == "ask_user":
         from backend.runtime.hitl import ask_user

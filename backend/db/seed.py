@@ -23,6 +23,7 @@ DEFAULT_AGENTS = [
             "（生成）或 Video Edit Agent（剪辑），也可直接调用 video_generate。"
             "禁止只给剪映/CapCut 教程代替交付，禁止声称本平台无法产出视频文件。"
             "Web 开发上线交给 Web Developer / Web DevOps。"
+            "查业务库交给 Data Analyst；SSH 巡检交给 Ops Watcher。"
             "仅在用户要求文件时生成文件；缺少必要信息时提问。完成后清楚结束。"
         ),
         "sort_order": 0,
@@ -36,6 +37,9 @@ DEFAULT_AGENTS = [
             "ask_user",
             "video_generate",
             "ffmpeg_edit",
+            "db_schema",
+            "sql_query",
+            "host_status",
         ],
     },
     {
@@ -83,6 +87,9 @@ DEFAULT_AGENTS = [
             "run_shell",
             "list_dir",
             "read_file",
+            "host_status",
+            "db_schema",
+            "sql_query",
         ],
     },
     {

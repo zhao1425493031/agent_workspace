@@ -1,0 +1,19 @@
+{
+  "id": "infra-watch",
+  "name": "Infra Watch",
+  "version": "1.0.0",
+  "description": "预登记 SSH 主机巡检与 AI 运维摘要",
+  "tools": [
+    "host_status",
+    "write_file",
+    "ask_user",
+    "handoff_to_agent",
+    "echo"
+  ],
+  "agents": ["Ops Watcher"],
+  "skills": ["infra-watch"],
+  "policies": {
+    "approval_required_tools": [],
+    "egress": []
+  }
+}

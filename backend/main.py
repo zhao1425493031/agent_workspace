@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from backend.api import auth, catalog, evals_api, health, memory, ops, packs, tasks, uploads
+from backend.api import auth, catalog, connectors, evals_api, health, memory, ops, packs, tasks, uploads
 from backend.core.config import FRONTEND_DIR, get_settings
 from backend.core.logging_setup import setup_logging
 from backend.db.seed import seed_defaults
@@ -124,6 +124,7 @@ if settings.cors_origin_list != ["*"] or settings.app_env == "development":
 app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(ops.router)
+app.include_router(connectors.router)
 app.include_router(tasks.router)
 app.include_router(tasks.share_router)
 app.include_router(catalog.router)

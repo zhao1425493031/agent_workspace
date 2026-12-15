@@ -14,6 +14,8 @@ def test_bundled_packs_discoverable():
     assert "web-ship" in ids
     assert "video-gen" in ids
     assert "video-edit" in ids
+    assert "data-query" in ids
+    assert "infra-watch" in ids
     assert packs_root().is_dir()
 
 
@@ -66,5 +68,13 @@ def test_skills_for_agent_binding(monkeypatch, tmp_path):
 def test_new_tools_registered():
     from backend.runtime.tools.registry import BUILTIN_TOOL_NAMES
 
-    for name in ("deploy_static", "deploy_compose_hint", "ffmpeg_edit", "video_generate"):
+    for name in (
+        "deploy_static",
+        "deploy_compose_hint",
+        "ffmpeg_edit",
+        "video_generate",
+        "db_schema",
+        "sql_query",
+        "host_status",
+    ):
         assert name in BUILTIN_TOOL_NAMES
