@@ -55,10 +55,13 @@ button:focus-visible, a:focus-visible, textarea:focus-visible, input:focus-visib
 .markdown h3 { font-size: 18px; margin: 20px 0 10px; }
 .markdown ul { padding-left: 24px; }
 .markdown code { background: var(--surface-2); padding: 2px 5px; border-radius: 4px; font: 13px/1.6 var(--mono); }
-.code-block { background: #eff0e9; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin: 16px 0; }
-.code-bar { padding: 8px 14px; display: flex; justify-content: space-between; border-bottom: 1px solid var(--line); font-size: 11px; color: var(--muted); }
-.code-block pre { overflow-x: auto; padding: 16px; margin: 0; white-space: pre; }
-.code-block code { background: none; padding: 0; }
+.code-block { position: relative; background: #f4f5f0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; margin: 16px 0; }
+.code-bar { min-height: 36px; padding: 0 8px 0 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--line); font-size: 11px; color: var(--muted); background: #eceee7; }
+.code-lang { font-family: var(--mono); text-transform: lowercase; }
+.copy-code { flex: 0 0 auto; border: 0; background: transparent; color: var(--muted); font-size: 11px; padding: 5px 9px; border-radius: 7px; cursor: pointer; }
+.copy-code:hover { background: #e0e3d8; color: var(--text); }
+.code-block pre { overflow-x: auto; max-height: 420px; padding: 14px 16px; margin: 0; white-space: pre; font: 12.5px/1.65 var(--mono); }
+.code-block code { background: none; padding: 0; font: inherit; }
 .table-scroll { overflow-x: auto; margin: 16px 0; }
 .markdown table { border-collapse: collapse; width: 100%; font-size: 13px; }
 .markdown th, .markdown td { border: 1px solid var(--line); padding: 10px 14px; text-align: left; }

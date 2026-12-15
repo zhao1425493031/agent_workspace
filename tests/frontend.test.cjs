@@ -34,7 +34,7 @@ test('timeline interleaves user, tool execution, file and final reply', () => {
   const events = [{seq:1,event_type:'tool_call',created_at:'2026-12-14T01:00:01Z',payload:{tool:'write_file'}},
     {seq:2,event_type:'tool_result',created_at:'2026-12-14T01:00:02Z',payload:{tool:'write_file',ok:true},content:'saved'}];
   const items = project(messages,events,[{id:'f',name:'page.html',created_at:'2026-12-14T01:00:03Z'}],'completed');
-  assert.deepEqual(Array.from(items,i=>i.type),['message','activity','file','message']);
+  assert.deepEqual(Array.from(items,i=>i.type),['message','activity','message','file']);
   assert.equal(items[1].state,'done');
   assert.equal(items[1].duration,1);
 });

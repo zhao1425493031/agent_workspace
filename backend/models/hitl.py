@@ -20,6 +20,7 @@ class TaskMessage(Base):
     )
     role: Mapped[str] = mapped_column(String(32), nullable=False, default="user")
     content: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    attachments_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     consumed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

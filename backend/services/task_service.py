@@ -53,6 +53,12 @@ def _event_read(row: TaskEvent) -> TaskEventRead:
     )
 
 
+def _message_attachments(row: TaskMessage) -> list:
+    from backend.runtime.attachments import parse_attachments
+
+    return parse_attachments(getattr(row, "attachments_json", None))
+
+
 class TaskService:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -103,8 +109,13 @@ class TaskService:
         ).order_by(TaskMessage.created_at, TaskMessage.id))).scalars().all()
         return TaskDetail(
             **base.model_dump(),
-            messages=[{"id": m.id, "role": m.role, "content": m.content,
-                       "created_at": m.created_at.isoformat()} for m in messages],
+            messages=[{
+                "id": m.id,
+                "role": m.role,
+                "content": m.content,
+                "attachments": _message_attachments(m),
+                "created_at": m.created_at.isoformat(),
+            } for m in messages],
             logs=[TaskLogRead.model_validate(x) for x in task.logs] if include_logs else [],
             events=[_event_read(x) for x in events],
             artifacts=[ArtifactRead.model_validate(x) for x in artifacts],
@@ -125,6 +136,10 @@ class TaskService:
 
         now = _utcnow()
         images = [u for u in (payload.image_urls or []) if isinstance(u, str) and u.strip()][:5]
+        from backend.runtime.attachments import attachments_from_payload
+
+        files = [f.model_dump() if hasattr(f, "model_dump") else f for f in (payload.files or [])]
+        attachments = attachments_from_payload(images, files)
         owner = ownership_key(actor) if actor else None
         task = Task(
             id=str(uuid.uuid4()),
@@ -144,9 +159,16 @@ class TaskService:
             updated_at=now,
         )
         await self.repo.create(task)
-        self.session.add(TaskMessage(id=str(uuid.uuid4()), task_id=task.id, role="user",
-            content=name + ("\n\n" + payload.description.strip() if payload.description.strip() else ""),
-            consumed=0, created_at=now))
+        user_text = name + ("\n\n" + payload.description.strip() if payload.description.strip() else "")
+        self.session.add(TaskMessage(
+            id=str(uuid.uuid4()),
+            task_id=task.id,
+            role="user",
+            content=user_text,
+            attachments_json=json.dumps(attachments, ensure_ascii=False),
+            consumed=0,
+            created_at=now,
+        ))
         await self.repo.add_log(task.id, "任务已创建，等待 Agent Runtime 执行。")
         await self.session.commit()
         await self.session.refresh(task)
@@ -305,6 +327,18 @@ class TaskService:
                     shutil.rmtree(folder, ignore_errors=True)
             except OSError:
                 pass
+
+    async def delete_all_tasks(self, actor: Actor | None = None) -> int:
+        """Delete all conversations visible to the actor (same scope as list_tasks)."""
+        admin = bool(actor and actor.is_admin)
+        owner = ownership_key(actor) if actor else None
+        if not admin and not owner:
+            raise HTTPException(status_code=400, detail="无法确定对话归属，无法全部清除")
+        items = await self.repo.list_all(created_by=owner, admin=admin)
+        ids = [item.id for item in items]
+        for task_id in ids:
+            await self.delete_task(task_id, actor=actor)
+        return len(ids)
 
     async def claim_orphan_tasks(self, *, owner: str) -> int:
         """Assign created_by for legacy NULL-owner tasks/memories (admin only)."""

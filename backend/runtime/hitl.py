@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -68,9 +69,19 @@ async def ask_user(task_id: str, args: dict[str, Any]) -> tuple[bool, str]:
     return False, "等待用户回复超时"
 
 
-async def post_user_message(task_id: str, content: str, *, execution_mode: str | None = None) -> str:
+async def post_user_message(
+    task_id: str,
+    content: str,
+    *,
+    execution_mode: str | None = None,
+    image_urls: list[str] | None = None,
+    files: list[dict[str, Any]] | None = None,
+) -> str:
     from backend.models.task import Task
+    from backend.runtime.attachments import attachments_from_payload
+
     msg_id = str(uuid.uuid4())
+    attachments = attachments_from_payload(image_urls, files)
     async with session_scope() as session:
         # Serialize terminal-transition decisions with the worker (also on SQLite).
         await session.execute(update(Task).where(Task.id == task_id).values(updated_at=datetime.now(timezone.utc)))
@@ -88,12 +99,13 @@ async def post_user_message(task_id: str, content: str, *, execution_mode: str |
             initial = task.name + ("\n\n" + task.description if task.description else "")
             if first is None or first.content != initial:
                 session.add(TaskMessage(id=str(uuid.uuid4()), task_id=task_id, role="user",
-                    content=initial, consumed=1, created_at=task.created_at))
+                    content=initial, attachments_json="[]", consumed=1, created_at=task.created_at))
             last_answer = (await session.execute(select(TaskMessage).where(TaskMessage.task_id == task_id,
                 TaskMessage.role == "assistant").order_by(TaskMessage.created_at.desc()).limit(1))).scalar_one_or_none()
             if task.result and (last_answer is None or last_answer.content != task.result):
                 session.add(TaskMessage(id=str(uuid.uuid4()), task_id=task_id, role="assistant",
-                    content=task.result, consumed=1, created_at=task.finished_at or task.updated_at))
+                    content=task.result, attachments_json="[]", consumed=1,
+                    created_at=task.finished_at or task.updated_at))
             changed = await session.execute(update(Task).where(Task.id == task_id,
                 Task.status == task.status).values(status="pending", result="", error_message="",
                 attempt=0, started_at=None, finished_at=None, lease_owner=None,
@@ -106,6 +118,7 @@ async def post_user_message(task_id: str, content: str, *, execution_mode: str |
                 task_id=task_id,
                 role="user",
                 content=content.strip(),
+                attachments_json=json.dumps(attachments, ensure_ascii=False),
                 consumed=0,
                 created_at=datetime.now(timezone.utc),
             )
@@ -115,12 +128,14 @@ async def post_user_message(task_id: str, content: str, *, execution_mode: str |
         "status",
         title="用户注入消息",
         content=content.strip()[:2000],
-        payload={"hitl": True, "message_id": msg_id},
+        payload={"hitl": True, "message_id": msg_id, "attachments": len(attachments)},
     )
     return msg_id
 
 
-async def consume_pending_messages(task_id: str) -> list[str]:
+async def consume_pending_messages(task_id: str) -> list[dict[str, Any]]:
+    from backend.runtime.attachments import build_user_content, parse_attachments
+
     async with session_scope() as session:
         rows = list(
             (
@@ -132,11 +147,14 @@ async def consume_pending_messages(task_id: str) -> list[str]:
                 )
             ).scalars().all()
         )
-        texts = [r.content for r in rows]
+        payloads = [
+            build_user_content(r.content, parse_attachments(getattr(r, "attachments_json", None)))
+            for r in rows
+        ]
         if rows:
             await session.execute(
                 update(TaskMessage)
                 .where(TaskMessage.id.in_([r.id for r in rows]))
                 .values(consumed=1)
             )
-        return texts
+        return payloads

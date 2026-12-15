@@ -48,7 +48,7 @@ async def require_api_token(
     path = request.url.path
     allow_query = path.endswith("/stream") or (
         "/artifacts/" in path and path.endswith("/download")
-    )
+    ) or path.startswith("/api/uploads/files/")
     if not provided and access_token and allow_query:
         provided = access_token.strip()
 

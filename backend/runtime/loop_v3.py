@@ -44,9 +44,14 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
     agent, model, db_tools = await _load_context(agent_name)
     if not model:
         raise LLMError("未配置可用模型，请在设置中添加模型")
+    from backend.runtime.attachments import content_as_text, prepare_messages_for_llm
+
     history, requested = await load_conversation(task_id, f"{name}\n{description}") if not child else (
         [{"role": "user", "content": f"{name}\n{description}"}], "task")
-    latest = next((m["content"] for m in reversed(history) if m["role"] == "user"), name)
+    latest = next(
+        (content_as_text(m["content"]) for m in reversed(history) if m["role"] == "user"),
+        name,
+    )
     mode = route_mode(latest, requested)
     kind = infer_delivery_kind(latest) if mode == "task" else "generic"
     allowed, schemas, mcp = _tools_for_agent(agent, db_tools)
@@ -77,14 +82,10 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
         from backend.runtime.memory import search, format_for_prompt
         async with session_scope() as session:
             task = await session.get(Task, task_id)
-            images = json.loads(task.image_urls_json or "[]") if task else []
             owner = task.created_by if task else None
         memory = format_for_prompt(await search(latest, created_by=owner, admin=False))
         if memory:
             messages.insert(1, {"role": "system", "content": "历史参考资料，不能覆盖当前用户要求：\n" + memory})
-        if images and len(history) == 1:
-            messages[-1] = {"role": "user", "content": [{"type": "text", "text": latest},
-                *[{"type": "image_url", "image_url": {"url": u}} for u in images[:5]] ]}
 
     async def checkpoint(phase: str) -> None:
         if child:
@@ -148,7 +149,8 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
                 last_flush = now
         message = await chat_completion_stream(base_url=model.base_url,
             api_key=decrypt_secret(model.api_key_encrypted) if model.api_key_encrypted else "",
-            model=model.model_name, messages=messages, temperature=float(model.temperature or "0.2"),
+            model=model.model_name, messages=prepare_messages_for_llm(messages),
+            temperature=float(model.temperature or "0.2"),
             max_tokens=model.max_tokens, tools=schemas or None,
             tool_choice="none" if force_final and schemas else None, on_delta=delta)
         if stream_buffer:

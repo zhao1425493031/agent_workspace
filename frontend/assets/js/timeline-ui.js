@@ -122,7 +122,23 @@
       if (n.type === "activity") { group.push(n); continue; } flush();
       if (n.type === "message" || n.type === "narration") {
         const user = n.role === "user";
-        html += `<article data-node-key="${esc(n.key)}" class="thread-node message-node ${user ? "from-user" : "from-assistant"}"><span class="thread-dot ${user ? "user-dot" : "assistant-dot"}">${user ? "你" : "✳"}</span><div class="message-head"><strong>${user ? "你" : "Workspace"}</strong><time>${time(n.created_at || (n.at ? new Date(n.at).toISOString() : ""))}</time></div><div class="message-surface markdown">${markdown(n.content)}</div>${n.type === "message" && !user ? `<div class="message-actions"><button class="timeline-copy" type="button" data-copy-id="${esc(n.id)}">⧉ 复制</button><button class="timeline-quote" type="button" data-copy-id="${esc(n.id)}">↳ 继续讨论</button></div>` : ""}</article>`;
+        const atts = Array.isArray(n.attachments) ? n.attachments : [];
+        const token = (() => { try { return localStorage.getItem("aw_session_token") || localStorage.getItem("aw_api_token") || ""; } catch { return ""; } })();
+        const withToken = (url) => {
+          if (!url || !token || !String(url).startsWith("/api/uploads/")) return url;
+          return url + (url.includes("?") ? "&" : "?") + "access_token=" + encodeURIComponent(token);
+        };
+        const attHtml = atts.length ? `<div class="message-attachments">${atts.map(a => {
+          const label = esc(a.name || (a.kind === "image" ? "图片" : "附件"));
+          if (a.kind === "image" && a.url) {
+            const href = esc(withToken(a.url));
+            return `<a class="attachment-chip image" href="${href}" target="_blank" rel="noopener" title="${label}"><img src="${href}" alt="${label}"></a>`;
+          }
+          const ext = esc(String(a.name || "file").split(".").pop() || "file").slice(0, 5);
+          return `<span class="attachment-chip file"><span class="composer-attach-ext">${ext}</span><span class="attachment-name">${label}</span></span>`;
+        }).join("")}</div>` : "";
+        const body = `<div class="message-stack">${attHtml}<div class="message-surface markdown">${markdown(n.content)}</div></div>`;
+        html += `<article data-node-key="${esc(n.key)}" class="thread-node message-node ${user ? "from-user" : "from-assistant"}"><span class="thread-dot ${user ? "user-dot" : "assistant-dot"}">${user ? "你" : "✳"}</span><div class="message-head"><strong>${user ? "你" : "Workspace"}</strong><time>${time(n.created_at || (n.at ? new Date(n.at).toISOString() : ""))}</time></div>${body}${n.type === "message" && !user ? `<div class="message-actions"><button class="timeline-copy" type="button" data-copy-id="${esc(n.id)}">⧉ 复制</button><button class="timeline-quote" type="button" data-copy-id="${esc(n.id)}">↳ 继续讨论</button></div>` : ""}</article>`;
       } else if (n.type === "file") {
         const a = n.file, ext = a.name.split(".").pop().toUpperCase();
         html += `<section class="thread-node file-node"><span class="thread-dot file-dot">◇</span><button type="button" class="thread-artifact" data-preview-id="${esc(a.id)}" data-preview-name="${esc(a.name)}"><span class="file-type">${esc(ext)}</span><span class="file-description"><strong>${esc(a.name)}</strong><small>${Math.max(1, Math.round((a.size_bytes || 0)/1024))} KB · 点击预览与下载</small></span><span class="file-open">↗</span></button></section>`;
@@ -221,10 +237,10 @@
       applyUpdate(next);
     },
     appendUser(message) {
-      if (!message?.content) return;
+      if (!message?.content && !(message?.attachments || []).length) return;
       const id = message.id || ("local-user-" + Date.now());
       if (messages.some(m => m.id === id || (m.role === "user" && m.content === message.content && Math.abs(stamp(m.created_at) - stamp(message.created_at || Date.now())) < 2000))) return;
-      messages = [...messages, {id, role:"user", content:message.content, created_at:message.created_at || new Date().toISOString()}];
+      messages = [...messages, {id, role:"user", content:message.content || "", attachments: message.attachments || [], created_at:message.created_at || new Date().toISOString()}];
       cache = "";
       render();
     },

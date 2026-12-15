@@ -11,6 +11,8 @@ from backend.models.task import Task
 
 
 async def load_conversation(task_id: str, fallback: str) -> tuple[list[dict], str]:
+    from backend.runtime.attachments import build_user_content, parse_attachments
+
     async with session_scope() as session:
         task = await session.get(Task, task_id)
         rows = (await session.execute(select(TaskMessage).where(TaskMessage.task_id == task_id)
@@ -18,11 +20,38 @@ async def load_conversation(task_id: str, fallback: str) -> tuple[list[dict], st
         for row in rows:
             if row.role == "user":
                 row.consumed = 1
-        history = [{"role": r.role, "content": r.content} for r in rows]
+        task_images: list[str] = []
+        if task and getattr(task, "image_urls_json", None):
+            try:
+                raw_images = json.loads(task.image_urls_json or "[]")
+                if isinstance(raw_images, list):
+                    task_images = [u for u in raw_images if isinstance(u, str) and u.strip()][:5]
+            except (TypeError, ValueError, json.JSONDecodeError):
+                task_images = []
+
+        history: list[dict] = []
+        first_user_seen = False
+        for r in rows:
+            if r.role == "user":
+                atts = parse_attachments(getattr(r, "attachments_json", None))
+                extra = task_images if not first_user_seen else None
+                first_user_seen = True
+                # Avoid duplicating task-level images already stored on the message.
+                if extra and any(a.get("kind") == "image" for a in atts):
+                    extra = None
+                history.append({
+                    "role": "user",
+                    "content": build_user_content(r.content, atts, extra_image_urls=extra),
+                })
+            else:
+                history.append({"role": r.role, "content": r.content})
         # Existing pre-upgrade conversations have no initial chat message.
         if task and rows and rows[0].content != task.name + ("\n\n" + task.description if task.description else ""):
             initial = task.name + ("\n\n" + task.description if task.description else "")
-            history.insert(0, {"role": "user", "content": initial})
+            history.insert(0, {
+                "role": "user",
+                "content": build_user_content(initial, [], extra_image_urls=task_images or None),
+            })
             if task.result and not any(r.role == "assistant" for r in rows):
                 history.insert(1, {"role": "assistant", "content": task.result})
         if task and task.checkpoint_json:
@@ -100,6 +129,7 @@ async def save_answer(task_id: str, text: str) -> None:
                 task_id=task_id,
                 role="assistant",
                 content=text,
+                attachments_json="[]",
                 consumed=1,
                 created_at=created,
             )

@@ -885,6 +885,7 @@ async function deleteConversation(taskId) {
   if (menu) menu.removeAttribute("open");
   closeStream();
   await api(`/api/tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" });
+  sessionStorage.removeItem("aw_draft_" + taskId);
   tasks = tasks.filter((t) => t.id !== taskId);
   taskRailKey = "";
   if (activeTaskId === taskId) {
@@ -892,6 +893,26 @@ async function deleteConversation(taskId) {
   } else {
     renderTaskRail();
   }
+  await loadTasks();
+}
+
+async function clearAllConversations() {
+  const count = tasks.length;
+  if (!count) {
+    alert("当前没有可清除的对话。");
+    return;
+  }
+  if (!confirm(`确定清除全部 ${count} 条对话？\n相关消息、产物与记录将一并删除，且不可恢复。`)) {
+    return;
+  }
+  closeStream();
+  await api("/api/tasks/all", { method: "DELETE" });
+  for (const task of tasks) {
+    sessionStorage.removeItem("aw_draft_" + task.id);
+  }
+  tasks = [];
+  taskRailKey = "";
+  showWelcome();
   await loadTasks();
 }
 
@@ -1573,6 +1594,9 @@ $("back-welcome").addEventListener("click", () => showWelcome());
 $("delete-conversation-btn")?.addEventListener("click", () => {
   if (!activeTaskId) return;
   deleteConversation(activeTaskId).catch((err) => alert(err.message));
+});
+$("sidebar-clear-all")?.addEventListener("click", () => {
+  clearAllConversations().catch((err) => alert(err.message));
 });
 $("stop-btn").addEventListener("click", async () => {
   if (!activeTaskId) return;
@@ -2272,10 +2296,93 @@ $("chat-input").value = sessionStorage.getItem("aw_draft_new") || "";
 updateSidebarAccessibility();
 renderTemplates();
 
+function formatAttachSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function fileExtLabel(name) {
+  const ext = String(name || "").split(".").pop() || "file";
+  if (ext.length <= 4) return ext;
+  return ext.slice(0, 3) + "…";
+}
+
+function revokePreviewUrl(item) {
+  if (item?.previewUrl && String(item.previewUrl).startsWith("blob:")) {
+    try { URL.revokeObjectURL(item.previewUrl); } catch {}
+  }
+}
+
+function clearPendingAttachments() {
+  pendingAttachments.forEach(revokePreviewUrl);
+  pendingAttachments = [];
+  if ($("chat-images")) $("chat-images").value = "";
+  renderComposerAttachments();
+}
+
+function renderComposerAttachments() {
+  const box = $("composer-attachments");
+  if (!box) return;
+  if (!pendingAttachments.length) {
+    box.hidden = true;
+    box.innerHTML = "";
+    return;
+  }
+  box.hidden = false;
+  box.innerHTML = pendingAttachments.map((item, index) => {
+    const name = escapeHtml(item.name || (item.kind === "image" ? "图片" : "文件"));
+    const uploading = item.uploading ? " is-uploading" : "";
+    const remove = `<button type="button" class="composer-attach-remove" data-attach-index="${index}" aria-label="移除 ${name}">×</button>`;
+    if (item.kind === "image") {
+      const src = escapeHtml(item.previewUrl || item.url || "");
+      return `<div class="composer-attach-card is-image${uploading}" title="${name}">${src ? `<img src="${src}" alt="${name}">` : `<div class="composer-attach-ext">IMG</div>`}${remove}</div>`;
+    }
+    const ext = escapeHtml(fileExtLabel(item.name));
+    const size = escapeHtml(item.uploading ? "上传中…" : formatAttachSize(item.size));
+    return `<div class="composer-attach-card is-file${uploading}" title="${name}"><span class="composer-attach-ext">${ext}</span><div class="composer-attach-meta"><strong>${name}</strong><small>${size}</small></div>${remove}</div>`;
+  }).join("");
+}
+
+function pendingAttachmentPayload() {
+  const ready = pendingAttachments.filter((a) => !a.uploading);
+  const image_urls = ready.filter((a) => a.kind === "image" && a.url).map((a) => a.url).slice(0, 5);
+  const files = ready
+    .filter((a) => a.kind !== "image")
+    .slice(0, 5)
+    .map((a) => ({ name: a.name || "file", text: a.text || "", kind: a.kind || "text", url: a.url || "" }));
+  return { image_urls, files };
+}
+
+function attachmentSummary(attachments) {
+  const list = attachments || pendingAttachments;
+  const images = list.filter((a) => a.kind === "image").length;
+  const files = list.length - images;
+  const bits = [];
+  if (images) bits.push(`${images} 张图`);
+  if (files) bits.push(`${files} 个文件`);
+  return bits.join(" · ");
+}
+
+function displayContentForSend(content, attachments) {
+  if (content) return content;
+  const note = attachmentSummary(attachments);
+  return note ? `请分析这些附件（${note}）。` : "请分析这些附件。";
+}
+
 $("chat-composer").addEventListener("submit", async event => {
   event.preventDefault();
   const content = $("chat-input").value.trim(), taskId = activeTaskId;
-  if (!content) return;
+  const attachments = pendingAttachments.slice();
+  if (!content && !attachments.length) return;
+  if (attachmentsUploading) {
+    WorkspaceChat.state("附件还在上传，请稍候再发送");
+    return;
+  }
+  const { image_urls, files } = pendingAttachmentPayload();
+  const sendText = content || (image_urls.length ? "请分析这些图片。" : "请分析这些附件。");
+  const shown = displayContentForSend(content, attachments);
   $("chat-send").disabled = true;
   try {
     let openedId = taskId;
@@ -2283,15 +2390,13 @@ $("chat-composer").addEventListener("submit", async event => {
       if (runtimeSettings && runtimeSettings.executor_mode !== "demo" && !runtimeSettings.has_model) {
         switchView("settings"); throw new Error("请先配置可用模型，再开始对话。");
       }
-      const title = content.split("\n")[0].slice(0, 70);
+      const title = sendText.split("\n")[0].slice(0, 70);
       const task = await api("/api/tasks", {method:"POST", body:JSON.stringify({name:title,
-        description: content === title ? "" : content, execution_mode:$("chat-mode").value,
+        description: sendText === title ? "" : sendText, execution_mode:$("chat-mode").value,
         agent:$("goal-agent").value,
-        image_urls: pendingImageUrls.slice(0, 5)})});
+        image_urls, files})});
       openedId = task.id;
-      pendingImageUrls = [];
-      if ($("chat-images-label")) $("chat-images-label").textContent = "";
-      if ($("chat-images")) $("chat-images").value = "";
+      clearPendingAttachments();
       $("chat-input").value = "";
       sessionStorage.removeItem("aw_draft_new");
       $("hitl-box").hidden = true;
@@ -2300,12 +2405,14 @@ $("chat-composer").addEventListener("submit", async event => {
     } else {
       // Follow-up: keep the live stream; do not full-reset (that reordered bubbles).
       const sentAt = new Date().toISOString();
-      WorkspaceChat.appendUser({ content, created_at: sentAt });
+      WorkspaceChat.appendUser({ content: shown, created_at: sentAt, attachments });
+      clearPendingAttachments();
       $("chat-input").value = "";
       sessionStorage.removeItem("aw_draft_" + taskId);
       $("hitl-box").hidden = true;
       await api(`/api/tasks/${encodeURIComponent(taskId)}/messages`, {
-        method: "POST", body: JSON.stringify({content,execution_mode:$("chat-mode").value})
+        method: "POST",
+        body: JSON.stringify({ content: sendText, execution_mode: $("chat-mode").value, image_urls, files })
       });
       await loadTasks();
       if (activeTaskId === taskId) {
@@ -2339,29 +2446,84 @@ $("close-files").addEventListener("click", () => {
   $("toggle-files").setAttribute("aria-expanded", "false");
 });
 
-let pendingImageUrls = [];
+let pendingAttachments = [];
+let attachmentsUploading = false;
+
+$("composer-attachments")?.addEventListener("click", (event) => {
+  const btn = event.target.closest("[data-attach-index]");
+  if (!btn) return;
+  const index = Number(btn.dataset.attachIndex);
+  if (!Number.isInteger(index) || index < 0 || index >= pendingAttachments.length) return;
+  revokePreviewUrl(pendingAttachments[index]);
+  pendingAttachments.splice(index, 1);
+  renderComposerAttachments();
+});
+
 $("chat-images")?.addEventListener("change", async () => {
-  const files = Array.from($("chat-images").files || []).slice(0, 5);
-  if (!files.length) return;
+  const picked = Array.from($("chat-images").files || []);
+  if (!picked.length) return;
+  const room = Math.max(0, 8 - pendingAttachments.length);
+  const files = picked.slice(0, room);
+  if (!files.length) {
+    $("chat-images").value = "";
+    WorkspaceChat.state("最多附带 8 个文件");
+    return;
+  }
+  const batchId = `up-${Date.now()}`;
+  const placeholders = files.map((file, i) => {
+    const isImage = (file.type || "").startsWith("image/") || /\.(png|jpe?g|gif|webp|bmp)$/i.test(file.name);
+    return {
+      localId: `${batchId}-${i}`,
+      kind: isImage ? "image" : "file",
+      name: file.name,
+      size: file.size,
+      uploading: true,
+      previewUrl: isImage ? URL.createObjectURL(file) : "",
+    };
+  });
+  pendingAttachments = pendingAttachments.concat(placeholders);
+  renderComposerAttachments();
   const fd = new FormData();
   files.forEach((f) => fd.append("files", f));
+  attachmentsUploading = true;
   try {
     const token = getApiToken();
-    const resp = await fetch("/api/uploads/images", {
+    const resp = await fetch("/api/uploads/attachments", {
       method: "POST",
       headers: token ? { Authorization: `Bearer ${token}` } : {},
       body: fd
     });
     const body = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(body.detail || "图片上传失败");
-    pendingImageUrls = body.urls || [];
-    if ($("chat-images-label")) {
-      $("chat-images-label").textContent = pendingImageUrls.length
-        ? `已选 ${pendingImageUrls.length} 张图`
-        : "";
+    if (!resp.ok) {
+      const detail = body.detail;
+      throw new Error(typeof detail === "string" ? detail : (detail?.[0]?.msg || "附件上传失败"));
     }
+    const uploaded = body.attachments || [];
+    pendingAttachments = pendingAttachments.flatMap((item) => {
+      if (!String(item.localId || "").startsWith(batchId)) return [item];
+      const next = uploaded.shift();
+      if (!next) {
+        revokePreviewUrl(item);
+        return [];
+      }
+      return [{
+        ...next,
+        previewUrl: item.previewUrl || "",
+        uploading: false,
+      }];
+    });
+    renderComposerAttachments();
   } catch (e) {
+    pendingAttachments = pendingAttachments.filter((item) => {
+      if (!String(item.localId || "").startsWith(batchId)) return true;
+      revokePreviewUrl(item);
+      return false;
+    });
+    renderComposerAttachments();
     alert(e.message);
+  } finally {
+    attachmentsUploading = false;
+    if ($("chat-images")) $("chat-images").value = "";
   }
 });
 

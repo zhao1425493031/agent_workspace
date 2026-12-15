@@ -119,6 +119,14 @@ NEW_APPROVAL_COLUMNS: dict[str, dict[str, str]] = {
     },
 }
 
+NEW_TASK_MESSAGE_COLUMNS: dict[str, dict[str, str]] = {
+    "attachments_json": {
+        "sqlite": "TEXT NOT NULL DEFAULT '[]'",
+        "mysql": "TEXT NOT NULL",
+        "postgresql": "TEXT NOT NULL DEFAULT '[]'",
+    },
+}
+
 
 async def ensure_schema(engine: AsyncEngine, settings: Settings) -> None:
     """Add missing columns when upgrading an existing database in place."""
@@ -178,6 +186,16 @@ async def ensure_schema(engine: AsyncEngine, settings: Settings) -> None:
                     continue
                 ddl = defs[dialect]
                 sql = f"ALTER TABLE approvals ADD COLUMN {column} {ddl}"
+                logger.info("Applying schema upgrade: %s", sql)
+                await conn.execute(text(sql))
+
+        message_cols = await _existing_columns(conn, dialect, "task_messages")
+        if message_cols:
+            for column, defs in NEW_TASK_MESSAGE_COLUMNS.items():
+                if column in message_cols:
+                    continue
+                ddl = defs[dialect]
+                sql = f"ALTER TABLE task_messages ADD COLUMN {column} {ddl}"
                 logger.info("Applying schema upgrade: %s", sql)
                 await conn.execute(text(sql))
 

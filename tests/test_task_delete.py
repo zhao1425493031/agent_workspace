@@ -128,3 +128,83 @@ async def test_delete_task_forbidden_for_other_user(delete_env):
                 actor=Actor(role="user", user_id="other", actor="other", auth_type="session"),
             )
         assert exc.value.status_code in (403, 404)
+
+
+@pytest.mark.asyncio
+async def test_delete_all_tasks_only_own(delete_env):
+    factory, settings, root = delete_env
+    art_dir = root / "artifacts" / "del-2"
+    art_dir.mkdir(parents=True)
+    (art_dir / "out.txt").write_text("z", encoding="utf-8")
+
+    async with factory() as session:
+        await session.execute(text("PRAGMA foreign_keys=ON"))
+        session.add(
+            Task(
+                id="del-2",
+                name="他人对话",
+                description="",
+                agent="Main Agent",
+                status="completed",
+                execution_mode="chat",
+                created_by="user-b",
+            )
+        )
+        await session.flush()
+        session.add(
+            Artifact(
+                id="a2",
+                task_id="del-2",
+                name="out.txt",
+                relative_path="artifacts/del-2/out.txt",
+                content_type="text/plain",
+                size_bytes=1,
+            )
+        )
+        await session.commit()
+
+    async with factory() as session:
+        await session.execute(text("PRAGMA foreign_keys=ON"))
+        svc = TaskService(session)
+        deleted = await svc.delete_all_tasks(
+            actor=Actor(role="user", user_id="user-a", actor="user-a", auth_type="session"),
+        )
+        assert deleted == 1
+
+    async with factory() as session:
+        assert await session.get(Task, "del-1") is None
+        assert await session.get(Task, "del-2") is not None
+
+    assert not (root / "artifacts" / "del-1").exists()
+    assert (root / "artifacts" / "del-2" / "out.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_delete_all_tasks_admin_clears_visible(delete_env):
+    factory, settings, root = delete_env
+    async with factory() as session:
+        await session.execute(text("PRAGMA foreign_keys=ON"))
+        session.add(
+            Task(
+                id="del-3",
+                name="另一用户",
+                description="",
+                agent="Main Agent",
+                status="completed",
+                execution_mode="chat",
+                created_by="user-b",
+            )
+        )
+        await session.commit()
+
+    async with factory() as session:
+        await session.execute(text("PRAGMA foreign_keys=ON"))
+        svc = TaskService(session)
+        deleted = await svc.delete_all_tasks(
+            actor=Actor(role="admin", user_id="admin", actor="admin", auth_type="session"),
+        )
+        assert deleted == 2
+
+    async with factory() as session:
+        assert await session.get(Task, "del-1") is None
+        assert await session.get(Task, "del-3") is None

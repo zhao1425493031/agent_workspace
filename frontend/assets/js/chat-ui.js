@@ -9,7 +9,7 @@
     const parts = String(text || "").split(/```([^\n]*)\n([\s\S]*?)(?:```|$)/g);
     return parts.map((part, i) => {
       if (i % 3 === 1) return "";
-      if (i % 3 === 2) return `<div class="code-block"><div class="code-bar"><span>${esc(parts[i-1]) || "code"}</span><button type="button" class="copy-code ghost tiny">复制代码</button></div><pre><code>${esc(part)}</code></pre></div>`;
+      if (i % 3 === 2) return `<div class="code-block"><div class="code-bar"><span class="code-lang">${esc(parts[i-1]) || "code"}</span><button type="button" class="copy-code" aria-label="复制代码">复制</button></div><pre><code>${esc(part)}</code></pre></div>`;
       const lines = part.split("\n"); let html = "", list = false;
       for (let j = 0; j < lines.length; j++) {
         const line = lines[j];
@@ -52,8 +52,16 @@
   document.addEventListener("click", async e => {
     const code = e.target.closest(".copy-code"), msg = e.target.closest(".copy-message");
     if (!code && !msg) return;
+    const btn = code || msg;
     const value = code ? code.closest(".code-block").querySelector("code").textContent : persisted.find(m => m.id === msg.dataset.messageId)?.content;
-    try { await navigator.clipboard.writeText(value || ""); (code || msg).textContent = "已复制"; }
-    catch { (code || msg).textContent = "复制失败"; }
+    const original = btn.dataset.label || btn.textContent;
+    btn.dataset.label = original;
+    try {
+      await navigator.clipboard.writeText(value || "");
+      btn.textContent = "已复制";
+    } catch {
+      btn.textContent = "复制失败";
+    }
+    setTimeout(() => { btn.textContent = btn.dataset.label || "复制"; }, 1600);
   });
 })();

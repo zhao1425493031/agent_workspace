@@ -92,6 +92,22 @@ async def claim_orphans(request: Request, session: AsyncSession = Depends(get_db
     return {"claimed": count, "owner": owner}
 
 
+@router.delete("/all")
+async def delete_all_tasks(
+    request: Request, session: AsyncSession = Depends(get_db)
+) -> dict[str, int]:
+    actor = actor_from_request(request)
+    deleted = await TaskService(session).delete_all_tasks(actor=actor)
+    await write_audit(
+        action="task.delete_all",
+        actor=actor.user_id or actor.actor or actor.role,
+        role=actor.role,
+        resource="tasks",
+        detail=f"deleted={deleted}",
+    )
+    return {"deleted": deleted}
+
+
 @router.post("/{task_id}/messages")
 async def inject_message(
     task_id: str, payload: TaskMessageCreate, request: Request, session: AsyncSession = Depends(get_db)
@@ -100,7 +116,17 @@ async def inject_message(
     if task is None:
         raise HTTPException(status_code=404, detail="任务不存在")
     assert_can_access_owned(created_by=task.created_by, actor=actor_from_request(request))
-    msg_id = await post_user_message(task_id, payload.content, execution_mode=payload.execution_mode)
+    content = (payload.content or "").strip()
+    has_media = bool(payload.image_urls) or bool(payload.files)
+    if not content and not has_media:
+        raise HTTPException(status_code=422, detail="请输入内容或附带文件/图片")
+    msg_id = await post_user_message(
+        task_id,
+        content or ("请分析这些图片。" if payload.image_urls else "请分析这些附件。"),
+        execution_mode=payload.execution_mode,
+        image_urls=payload.image_urls,
+        files=[f.model_dump() for f in payload.files],
+    )
     return {"id": msg_id, "ok": True}
 
 
