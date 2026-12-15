@@ -744,7 +744,12 @@ async function previewArtifact(id, name) {
 }
 
 function renderArtifacts(artifacts) {
-  $("download-zip").hidden = !artifacts?.length;
+  const packableCount = (artifacts || []).filter((a) => {
+    const n = String(a.name || "").toLowerCase();
+    return n && !n.endsWith(".zip");
+  }).length;
+  // Match timeline: ZIP control only when 2+ downloadable files
+  if ($("download-zip")) $("download-zip").hidden = packableCount < 2;
   currentArtifacts = artifacts || [];
   const key = JSON.stringify(currentArtifacts.map(a => [a.id,a.name,a.size_bytes]));
   if (key === artifactRenderKey) return;

@@ -270,7 +270,14 @@ async def finalize_delivery(
     *,
     agent: str = "",
 ) -> list[str]:
-    """Persist the right file types for a finished turn. Returns saved names."""
+    """Persist real deliverable files for a finished turn. Returns saved names.
+
+    ChatGPT-aligned: ordinary Q&A stays in the chat transcript only.
+    We materialize files when the model embedded real code/HTML fences, or when
+    tools already wrote non-markdown artifacts. We do NOT auto-write
+    final-answer.md / delivery-notes.md for every turn.
+    """
+    del agent  # reserved for future per-agent delivery policy
     saved: list[str] = []
     existing = await list_artifact_names(task_id)
     existing_lower = {n.lower() for n in existing}
@@ -281,27 +288,6 @@ async def finalize_delivery(
         saved.append(fname)
         existing_lower.add(fname.lower())
 
-    non_md_existing = [n for n in existing_lower if not n.endswith(".md")]
-    has_structured = bool(extracted) or bool(non_md_existing)
-
-    notes = summary_without_code_fences(final_text)
-    if has_structured:
-        if notes and notes not in {"（代码已拆分为独立产物文件）"}:
-            note_name = "delivery-notes.md"
-            await save_artifact(
-                task_id,
-                note_name,
-                f"# {task_name}\n\n{notes}\n",
-                "text/markdown",
-            )
-            saved.append(note_name)
-    else:
-        await save_artifact(
-            task_id,
-            "final-answer.md",
-            f"# {task_name}\n\n{final_text.strip()}\n",
-            "text/markdown",
-        )
-        saved.append("final-answer.md")
-
+    # Chat answer itself is already persisted via save_answer — no final-answer.md.
+    del task_name, existing_lower
     return saved

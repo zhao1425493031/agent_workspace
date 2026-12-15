@@ -50,7 +50,13 @@ async def check_delivery(task_id: str, latest: str, kind: str, text: str) -> lis
             root = artifacts.DATA_DIR.resolve()
             if path.is_relative_to(root) and path.is_file() and path.stat().st_size <= 2_000_000 and path.suffix.lower() in {".html", ".htm", ".py", ".json", ".md", ".txt", ".js", ".ts", ".sh", ".go", ".rs", ".java", ".css", ".csv"}:
                 candidates.setdefault(row.name, path.read_text(encoding="utf-8", errors="replace"))
-    if text.strip() and kind in {"doc", "generic"}:
+    # Prefer real artifact / fence content. Do not invent final-answer.md just to
+    # satisfy acceptance — chat text is enough unless the user asked for a file.
+    wants_downloadable = any(
+        k in latest.lower()
+        for k in ("可下载", "导出文件", "下载文件", "打包", "zip", "压缩包", "write_file", "保存为")
+    )
+    if text.strip() and kind == "doc" and wants_downloadable and not candidates:
         candidates.setdefault("final-answer.md", text)
     required = (".html", ".htm") if kind == "page" else ()
     if kind == "code" and any(k in latest.lower() for k in ("脚本", "可运行", "代码文件", "python", ".py")):
@@ -59,7 +65,7 @@ async def check_delivery(task_id: str, latest: str, kind: str, text: str) -> lis
     if required and not selected:
         return ["未生成要求的文件：" + "/".join(required)]
     errors = [error for n, c in selected if (error := validate_content(n, c))]
-    if "可下载" in latest and not candidates:
+    if wants_downloadable and not candidates:
         errors.append("未生成要求的可下载文件")
     for hook in _HOOKS:
         extra = hook(task_id, latest, kind, text)

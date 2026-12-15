@@ -148,7 +148,14 @@
       }
     }
     flush();
-    if (data.artifacts?.length) html += `<section class="thread-node zip-delivery"><span class="thread-dot file-dot">↓</span><button type="button" class="thread-artifact" data-download-bundle><span class="file-type">ZIP</span><span class="file-description"><strong>全部文件打包下载</strong><small>${data.artifacts.filter(a=>!a.name.toLowerCase().endsWith(".zip")).length} 个文件 · 保留目录结构</small></span><span class="file-open">↓</span></button></section>`;
+    // ChatGPT-aligned: ZIP only when there are multiple real files (not a lone answer md).
+    const packable = (data.artifacts || []).filter((a) => {
+      const n = String(a.name || "").toLowerCase();
+      return n && !n.endsWith(".zip");
+    });
+    if (packable.length >= 2) {
+      html += `<section class="thread-node zip-delivery"><span class="thread-dot file-dot">↓</span><button type="button" class="thread-artifact" data-download-bundle><span class="file-type">ZIP</span><span class="file-description"><strong>全部文件打包下载</strong><small>${packable.length} 个文件 · 保留目录结构</small></span><span class="file-open">↓</span></button></section>`;
+    }
     if (partial && !partialInserted) html += liveResponseHtml();
     if (!terminal(data.status) && !partial) html += `<div class="thread-node thread-working"><span class="thread-dot assistant-dot working">✳</span><div class="thinking-dots"><i></i><i></i><i></i></div><span>${data.status === "waiting_approval" ? "等待你确认后继续" : "正在处理你的消息"}</span></div>`;
     if (data.error_message) html += `<div class="thread-node"><span class="thread-dot error-dot">!</span><div class="thread-error"><strong>这一步暂时没有完成</strong><p>${esc(data.error_message)}</p><small>对话已保留。你可以补充要求，或点击上方重试。</small></div></div>`;
