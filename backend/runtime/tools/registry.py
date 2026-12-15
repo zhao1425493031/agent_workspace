@@ -324,6 +324,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "source_id": {"type": "string"},
                 "sql": {"type": "string", "description": "只读 SQL"},
                 "limit": {"type": "integer", "description": "最大行数，默认 50"},
+                "format": {"type": "string", "description": "tsv|csv，默认 tsv"},
             },
             "required": ["sql"],
         },

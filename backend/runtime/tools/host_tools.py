@@ -81,6 +81,23 @@ async def probe_host(row: HostTarget, checks: list[str] | None = None) -> dict[s
         if db_row:
             db_row.last_status_json = json.dumps(payload, ensure_ascii=False)
             db_row.last_checked_at = datetime.now(timezone.utc)
+        try:
+            import uuid as _uuid
+
+            from backend.models.workspace import HostProbeHistory
+
+            session.add(
+                HostProbeHistory(
+                    id=str(_uuid.uuid4()),
+                    host_id=row.id,
+                    level=str(payload.get("level") or "ok"),
+                    summary=str(payload.get("summary") or "")[:2000],
+                    payload_json=json.dumps(payload, ensure_ascii=False)[:20000],
+                    created_at=datetime.now(timezone.utc),
+                )
+            )
+        except Exception:  # noqa: BLE001
+            pass
     return payload
 
 

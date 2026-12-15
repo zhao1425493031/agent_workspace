@@ -43,7 +43,8 @@ services:
       DB_NAME: agent_workspace
       REDIS_URL: redis://redis:6379/0
       WORKSPACE_SANDBOX_DIR: /app/data/workspace
-      SHELL_BACKEND: ${SHELL_BACKEND:-docker}
+      # Default process sandbox (safer). For docker shell: SHELL_BACKEND=docker + compose --profile docker-sandbox
+      SHELL_BACKEND: ${SHELL_BACKEND:-process}
       DOCKER_NETWORK_DISABLED: ${DOCKER_NETWORK_DISABLED:-true}
       PACKS_DIR: /app/packs
       SKILLS_DIR: /app/skills
@@ -54,7 +55,6 @@ services:
       - aw_logs:/app/logs
       - ./packs:/app/packs:ro
       - ./skills:/app/skills
-      - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
       postgres:
         condition: service_healthy
@@ -77,7 +77,7 @@ services:
       DB_NAME: agent_workspace
       REDIS_URL: redis://redis:6379/0
       WORKSPACE_SANDBOX_DIR: /app/data/workspace
-      SHELL_BACKEND: ${SHELL_BACKEND:-docker}
+      SHELL_BACKEND: ${SHELL_BACKEND:-process}
       DOCKER_NETWORK_DISABLED: ${DOCKER_NETWORK_DISABLED:-true}
       PACKS_DIR: /app/packs
       SKILLS_DIR: /app/skills
@@ -87,12 +87,14 @@ services:
       - aw_logs:/app/logs
       - ./packs:/app/packs:ro
       - ./skills:/app/skills
-      - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+
+  # Safer default: no docker.sock. For container shell sandbox:
+  #   SHELL_BACKEND=docker docker compose -f docker-compose.yml -f docker-compose.docker-sandbox.yml up -d
 
   media-worker:
     build: .

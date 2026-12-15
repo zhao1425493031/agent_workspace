@@ -82,6 +82,21 @@ async def enable_pack(
     return result
 
 
+@router.get("/api/packs/diagnose")
+async def diagnose_packs(session: AsyncSession = Depends(get_db)) -> dict:
+    """Check env/binaries for local + installed packs (does not install)."""
+    from pathlib import Path
+
+    from backend.services.pack_deps import check_local_pack_dir
+    from backend.services.pack_service import packs_root
+
+    available = []
+    for item in discover_local_packs():
+        available.append(check_local_pack_dir(Path(item["path"])))
+    installed = await PackService(session).list_installed()
+    return {"available": available, "installed": installed}
+
+
 @router.post("/api/packs/bootstrap")
 async def bootstrap_bundled_packs(
     request: Request,

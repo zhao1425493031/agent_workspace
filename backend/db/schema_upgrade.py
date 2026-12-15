@@ -127,6 +127,22 @@ NEW_TASK_MESSAGE_COLUMNS: dict[str, dict[str, str]] = {
     },
 }
 
+NEW_SCHEDULE_COLUMNS: dict[str, dict[str, str]] = {
+    "job_kind": {
+        "sqlite": "VARCHAR(32) NOT NULL DEFAULT 'task'",
+        "mysql": "VARCHAR(32) NOT NULL DEFAULT 'task'",
+        "postgresql": "VARCHAR(32) NOT NULL DEFAULT 'task'",
+    },
+}
+
+NEW_TASK_WORKSPACE_COLUMNS: dict[str, dict[str, str]] = {
+    "workspace_id": {
+        "sqlite": "VARCHAR(36)",
+        "mysql": "VARCHAR(36) NULL",
+        "postgresql": "VARCHAR(36)",
+    },
+}
+
 
 async def ensure_schema(engine: AsyncEngine, settings: Settings) -> None:
     """Add missing columns when upgrading an existing database in place."""
@@ -196,6 +212,25 @@ async def ensure_schema(engine: AsyncEngine, settings: Settings) -> None:
                     continue
                 ddl = defs[dialect]
                 sql = f"ALTER TABLE task_messages ADD COLUMN {column} {ddl}"
+                logger.info("Applying schema upgrade: %s", sql)
+                await conn.execute(text(sql))
+
+        schedule_cols = await _existing_columns(conn, dialect, "schedules")
+        if schedule_cols:
+            for column, defs in NEW_SCHEDULE_COLUMNS.items():
+                if column in schedule_cols:
+                    continue
+                ddl = defs[dialect]
+                sql = f"ALTER TABLE schedules ADD COLUMN {column} {ddl}"
+                logger.info("Applying schema upgrade: %s", sql)
+                await conn.execute(text(sql))
+
+        if existing:
+            for column, defs in NEW_TASK_WORKSPACE_COLUMNS.items():
+                if column in existing:
+                    continue
+                ddl = defs[dialect]
+                sql = f"ALTER TABLE tasks ADD COLUMN {column} {ddl}"
                 logger.info("Applying schema upgrade: %s", sql)
                 await conn.execute(text(sql))
 

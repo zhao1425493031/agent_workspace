@@ -1,0 +1,10 @@
+{
+  "id": "video-e2e",
+  "name": "分镜→生成→剪辑",
+  "steps": [
+    {"agent": "Video Gen Agent", "action": "storyboard", "tool": "write_file"},
+    {"agent": "Video Gen Agent", "action": "generate", "tool": "video_generate"},
+    {"agent": "Video Edit Agent", "action": "edit", "tool": "ffmpeg_edit"}
+  ],
+  "observe": ["GET /api/media-jobs", "任务产物目录"]
+}

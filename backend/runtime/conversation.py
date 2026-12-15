@@ -148,14 +148,9 @@ async def save_answer(task_id: str, text: str) -> None:
 
 
 def route_mode(text: str, requested: str) -> str:
+    """Heuristic chat/task routing (sync; used by tests and as LLM fallback)."""
     if requested in {"chat", "task"}:
         return requested
-    from backend.core.config import get_settings
-
-    if get_settings().intent_route_llm:
-        classified = _llm_route_mode(text)
-        if classified in {"chat", "task"}:
-            return classified
     if text.strip().lower().startswith(("如何", "怎样", "怎么", "什么是", "解释", "how to ", "what is ", "explain ")):
         return "chat"
     # Only explicit production/action requests activate the execution workflow.
@@ -165,11 +160,112 @@ def route_mode(text: str, requested: str) -> str:
     return "task" if any(k in text.lower() for k in actions) else "chat"
 
 
-def _llm_route_mode(text: str) -> str | None:
-    """Optional LLM classifier placeholder.
+async def route_mode_async(text: str, requested: str) -> str:
+    """Prefer LLM classification when INTENT_ROUTE_LLM=true; else heuristics."""
+    if requested in {"chat", "task"}:
+        return requested
+    from backend.core.config import get_settings
 
-    Full model-backed routing needs catalog credentials in async path; when
-    INTENT_ROUTE_LLM is on but credentials are unavailable, heuristics apply.
-    """
-    _ = text
+    if get_settings().intent_route_llm:
+        classified = await _llm_route_mode(text)
+        if classified in {"chat", "task"}:
+            return classified
+    return route_mode(text, "auto")
+
+
+async def _llm_route_mode(text: str) -> str | None:
+    """Classify chat vs task via default catalog model."""
+    blob = (text or "").strip()
+    if not blob:
+        return None
+    try:
+        from sqlalchemy import select
+
+        from backend.core.crypto import decrypt_secret
+        from backend.db.session import session_scope
+        from backend.models.agent import ModelConfig
+    except Exception:  # noqa: BLE001
+        return None
+
+    try:
+        async with session_scope() as session:
+            row = (
+                await session.execute(
+                    select(ModelConfig)
+                    .where(ModelConfig.enabled.is_(True))
+                    .order_by(ModelConfig.is_default.desc(), ModelConfig.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if row is None:
+                return None
+            api_key = ""
+            if row.api_key_encrypted:
+                try:
+                    api_key = decrypt_secret(row.api_key_encrypted)
+                except Exception:  # noqa: BLE001
+                    api_key = ""
+            base_url = row.base_url
+            model_name = row.model_name
+    except Exception:  # noqa: BLE001
+        return None
+
+    return await _classify_intent_http(
+        base_url=base_url, api_key=api_key, model=model_name, text=blob
+    )
+
+
+async def _classify_intent_http(
+    *, base_url: str, api_key: str, model: str, text: str
+) -> str | None:
+    import httpx
+
+    from backend.core.config import get_settings
+
+    root = (base_url or "").rstrip("/")
+    if not root or not model:
+        return None
+    settings = get_settings()
+    system = (
+        "You classify user messages for an agent workbench. "
+        "Reply with exactly one token: chat or task.\n"
+        "chat = Q&A, explanation, how-to without producing files or running tools.\n"
+        "task = create/fix/build/deploy/research that needs tools or deliverables."
+    )
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": text[:4000]},
+        ],
+        "max_tokens": 8,
+    }
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    try:
+        async with httpx.AsyncClient(
+            timeout=min(20.0, float(settings.llm_timeout_sec))
+        ) as client:
+            resp = await client.post(
+                f"{root}/chat/completions", headers=headers, json=payload
+            )
+            if resp.status_code >= 400:
+                return None
+            data = resp.json()
+            content = (
+                ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            )
+    except Exception:  # noqa: BLE001
+        return None
+    token = str(content).strip().lower().split()
+    if not token:
+        return None
+    word = token[0].strip(".,:;!\"'`")
+    if word in {"chat", "task"}:
+        return word
+    if "task" in word:
+        return "task"
+    if "chat" in word:
+        return "chat"
     return None

@@ -30,6 +30,7 @@ def _schedule_dict(r: Schedule) -> dict:
         "id": r.id,
         "name": r.name,
         "cron": r.cron,
+        "job_kind": getattr(r, "job_kind", None) or "task",
         "agent": r.agent,
         "task_name": r.task_name,
         "task_description": r.task_description or "",
@@ -271,6 +272,7 @@ async def list_audit(session: AsyncSession = Depends(get_db), limit: int = 50):
 class ScheduleCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     cron: str = Field(default="0 * * * *", max_length=64)
+    job_kind: str = Field(default="task", pattern="^(task|host_probe)$")
     agent: str = "Orchestrator"
     task_name: str = ""
     task_description: str = ""
@@ -280,6 +282,7 @@ class ScheduleCreate(BaseModel):
 class ScheduleUpdate(BaseModel):
     name: str | None = Field(default=None, max_length=120)
     cron: str | None = Field(default=None, max_length=64)
+    job_kind: str | None = Field(default=None, pattern="^(task|host_probe)$")
     agent: str | None = None
     task_name: str | None = None
     task_description: str | None = None
@@ -307,6 +310,7 @@ async def create_schedule(
         id=str(uuid.uuid4()),
         name=payload.name.strip(),
         cron=payload.cron.strip(),
+        job_kind=payload.job_kind or "task",
         agent=payload.agent.strip() or "Orchestrator",
         task_name=(payload.task_name or payload.name).strip(),
         task_description=payload.task_description.strip(),
@@ -343,6 +347,8 @@ async def update_schedule(
         row.name = payload.name.strip()
     if payload.cron is not None:
         row.cron = payload.cron.strip()
+    if payload.job_kind is not None:
+        row.job_kind = payload.job_kind
     if payload.agent is not None:
         row.agent = payload.agent.strip() or row.agent
     if payload.task_name is not None:
@@ -392,6 +398,146 @@ class WebhookTask(BaseModel):
     description: str = ""
     agent: str = "Orchestrator"
     secret: str = ""
+
+
+@router.get("/api/media-jobs", dependencies=[Depends(require_api_token)])
+async def list_media_jobs(
+    status: str = "",
+    limit: int = 50,
+    session: AsyncSession = Depends(get_db),
+):
+    from backend.models.pack import MediaJob
+
+    lim = max(1, min(int(limit or 50), 200))
+    q = select(MediaJob).order_by(MediaJob.created_at.desc()).limit(lim)
+    if status.strip():
+        q = q.where(MediaJob.status == status.strip())
+    rows = (await session.execute(q)).scalars().all()
+    counts = (
+        await session.execute(
+            select(MediaJob.status, func.count()).group_by(MediaJob.status)
+        )
+    ).all()
+    return {
+        "counts": {str(s): int(c) for s, c in counts},
+        "items": [
+            {
+                "id": r.id,
+                "task_id": r.task_id,
+                "kind": r.kind,
+                "status": r.status,
+                "error_message": (r.error_message or "")[:500],
+                "attempt": r.attempt,
+                "created_at": r.created_at.isoformat() if r.created_at else "",
+                "finished_at": r.finished_at.isoformat() if r.finished_at else "",
+            }
+            for r in rows
+        ],
+    }
+
+
+@router.get("/api/hosts/probe-history", dependencies=[Depends(require_api_token)])
+async def host_probe_history(
+    host_id: str = "",
+    limit: int = 50,
+    session: AsyncSession = Depends(get_db),
+):
+    from backend.models.workspace import HostProbeHistory
+
+    lim = max(1, min(int(limit or 50), 200))
+    q = select(HostProbeHistory).order_by(HostProbeHistory.created_at.desc()).limit(lim)
+    if host_id.strip():
+        q = q.where(HostProbeHistory.host_id == host_id.strip())
+    rows = (await session.execute(q)).scalars().all()
+    return [
+        {
+            "id": r.id,
+            "host_id": r.host_id,
+            "level": r.level,
+            "summary": r.summary[:500],
+            "created_at": r.created_at.isoformat() if r.created_at else "",
+        }
+        for r in rows
+    ]
+
+
+@router.get("/api/approval-matrix", dependencies=[Depends(require_api_token)])
+async def approval_matrix():
+    from backend.core.config import get_settings
+    from backend.runtime.pack_policies import approval_required_tools, tool_risk_matrix
+
+    settings = get_settings()
+    pack_tools = sorted(await approval_required_tools())
+    return {
+        "approval_chain": [
+            x.strip() for x in (settings.approval_chain or "").split(",") if x.strip()
+        ],
+        "auto_approve_write_tools": settings.auto_approve_write_tools,
+        "tool_risk_matrix": tool_risk_matrix(),
+        "pack_approval_required_tools": pack_tools,
+        "notes": [
+            "run_shell 与 admin 风险工具默认需审批",
+            "能力包 policies.approval_required_tools 强制审批",
+            "生产环境未配置 APPROVAL_CHAIN 时 force 工具默认 operator→admin",
+        ],
+    }
+
+
+@router.get("/api/deploys", dependencies=[Depends(require_api_token)])
+async def list_deploys(limit: int = 50, session: AsyncSession = Depends(get_db)):
+    from backend.models.workspace import DeployRelease
+
+    lim = max(1, min(int(limit or 50), 200))
+    rows = (
+        await session.execute(
+            select(DeployRelease).order_by(DeployRelease.created_at.desc()).limit(lim)
+        )
+    ).scalars().all()
+    return [
+        {
+            "id": r.id,
+            "task_id": r.task_id,
+            "target": r.target,
+            "dest_path": r.dest_path,
+            "backup_path": r.backup_path,
+            "preview_url": r.preview_url,
+            "file_count": r.file_count,
+            "status": r.status,
+            "created_at": r.created_at.isoformat() if r.created_at else "",
+        }
+        for r in rows
+    ]
+
+
+@router.post("/api/deploys/{release_id}/rollback", dependencies=[Depends(require_api_token)])
+async def rollback_deploy(release_id: str, session: AsyncSession = Depends(get_db)):
+    from pathlib import Path
+    import shutil
+
+    from backend.models.workspace import DeployRelease
+
+    row = await session.get(DeployRelease, release_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="发布记录不存在")
+    backup = Path(row.backup_path or "")
+    dest = Path(row.dest_path or "")
+    if not backup.is_dir():
+        raise HTTPException(status_code=400, detail="无可用备份目录")
+    dest.mkdir(parents=True, exist_ok=True)
+    for child in dest.iterdir():
+        if child.is_file():
+            child.unlink(missing_ok=True)
+        elif child.is_dir():
+            shutil.rmtree(child, ignore_errors=True)
+    for path in backup.rglob("*"):
+        if path.is_file():
+            rel = path.relative_to(backup)
+            out = dest / rel
+            out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, out)
+    row.status = "rolled_back"
+    await session.commit()
+    return {"ok": True, "id": row.id, "dest_path": str(dest), "preview_url": row.preview_url}
 
 
 @router.post("/api/hooks/task", status_code=201)

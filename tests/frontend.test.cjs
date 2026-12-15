@@ -78,6 +78,16 @@ test('finish waits for visible text and reset cancels old output', () => {
   p.stream.append('旧会话的尾部');p.stream.reset();const count=p.outputs.length;
   p.advance();assert.equal(p.outputs.length,count);
 });
+
+test('onboarding dialog markup exists in index.html', () => {
+  const html = fs.readFileSync('frontend/index.html', 'utf8');
+  assert.ok(html.includes('id="onboarding-dialog"'));
+  assert.ok(html.includes('id="export-me-btn"'));
+  assert.ok(html.includes('id="reencrypt-secrets-btn"'));
+  assert.ok(html.includes('id="approval-matrix-btn"'));
+  assert.ok(html.includes('id="settings-advanced"'));
+  assert.ok(html.includes('settings-stack'));
+});
 test('authoritative final content catches up without dropping queued characters', () => {
   const p=pacedStream();p.stream.append('你好');p.advance();
   p.stream.replace('你好，完整答案。');p.drain();assert.equal(p.outputs.at(-1),'你好，完整答案。');

@@ -69,3 +69,5 @@ node --test tests/frontend.test.cjs
 能力平台说明见 `doc/capability-platform-roadmap.md`。
 
 知识记忆（个人自用）：默认本地 hash embedding 即可；要更好召回时在 `.env` 设 `EMBEDDING_PROVIDER=openai_compatible` 与 `EMBEDDING_BASE_URL` / `EMBEDDING_API_KEY`，然后在「知识与记忆」页点「重算向量」。无需启用 pgvector。
+
+P0–P3（跳过 pgvector）落地说明见 `doc/p0-p3-delivery.md`。

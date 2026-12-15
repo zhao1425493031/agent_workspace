@@ -1638,20 +1638,21 @@ async function loadSettingsInfo() {
     tokenPill.className = `status-pill ${hasToken ? "ok" : "muted"}`;
     tokenPill.textContent = hasToken ? "本机已保存" : "未保存";
   }
-  const emb = settings.embedding_provider || "local";
-  const embLabel = emb === "openai_compatible"
-    ? (settings.embedding_base_url_set ? "远程 embedding" : "远程未配 URL")
-    : "本地 hash";
-  $("settings-info").innerHTML = `
-    <div class="stat-tile"><span>版本</span><b>${escapeHtml(settings.app_version)}</b></div>
-    <div class="stat-tile"><span>环境</span><b>${escapeHtml(settings.app_env)}</b></div>
-    <div class="stat-tile"><span>数据存储</span><b>${escapeHtml(settings.db_dialect)}</b></div>
-    <div class="stat-tile"><span>处理模式</span><b>${escapeHtml(demo ? "演示" : "自动")}</b></div>
-    <div class="stat-tile accent"><span>模型服务</span><b>${settings.has_model ? settings.model_count + " 个可用" : "未配置"}</b></div>
-    <div class="stat-tile"><span>超时</span><b>${settings.task_timeout_sec}s</b></div>
-    <div class="stat-tile"><span>记忆注入</span><b>${settings.memory_inject_limit ?? "—"} 条</b></div>
-    <div class="stat-tile"><span>记忆扫描</span><b>${settings.memory_search_scan_limit ?? "—"}</b></div>
-    <div class="stat-tile"><span>Embedding</span><b>${escapeHtml(embLabel)}</b></div>`;
+  const summary = $("settings-status-summary");
+  if (summary) {
+    const modelText = settings.has_model
+      ? `${settings.model_count} 个模型可用`
+      : "尚未配置模型";
+    summary.textContent = `${settings.app_version} · ${settings.app_env} · ${settings.db_dialect} · ${modelText}`;
+  }
+  // Keep only decision-critical tiles; memory/embedding live on 知识与记忆.
+  if ($("settings-info")) {
+    $("settings-info").innerHTML = `
+      <div class="stat-tile accent"><span>模型服务</span><b>${settings.has_model ? settings.model_count + " 个可用" : "未配置"}</b></div>
+      <div class="stat-tile"><span>处理模式</span><b>${escapeHtml(demo ? "演示" : "自动")}</b></div>
+      <div class="stat-tile"><span>任务超时</span><b>${settings.task_timeout_sec}s</b></div>
+      <div class="stat-tile"><span>数据存储</span><b>${escapeHtml(settings.db_dialect)}</b></div>`;
+  }
 }
 
 async function loadDashboard() {
@@ -3503,6 +3504,114 @@ async function refreshMe() {
 }
 
 $("api-token-input").value = localStorage.getItem("aw_api_token") || "";
+
+const ONBOARDING_STEPS = [
+  {
+    title: "访问凭证",
+    html: "确认设置页已保存 <b>API Token</b>（与 .env 中 API_TOKEN 一致）。本机开发也可用账号密码登录。",
+  },
+  {
+    title: "配置模型",
+    html: "在「模型与账号」添加兼容 OpenAI 的模型端点。未配置时只能演示模式。",
+    action: () => switchView("settings"),
+  },
+  {
+    title: "安装能力包",
+    html: "可一键安装内置 Packs（web-ship / data-query / infra-watch / doc-write / code-review 等）。",
+    action: async () => {
+      await api("/api/packs/bootstrap", { method: "POST" });
+      alert("已触发能力包 bootstrap");
+    },
+  },
+  {
+    title: "数据源或主机（可选）",
+    html: "到「知识与记忆 → 数据源」添加只读库，或「运维监控 → 主机」登记 SSH 巡检。也可稍后配置。",
+    action: () => switchView("memory"),
+  },
+];
+let onboardingIdx = 0;
+
+function renderOnboarding() {
+  const step = ONBOARDING_STEPS[onboardingIdx];
+  if ($("onboarding-step-label")) {
+    $("onboarding-step-label").textContent = `步骤 ${onboardingIdx + 1} / ${ONBOARDING_STEPS.length} · ${step.title}`;
+  }
+  if ($("onboarding-body")) $("onboarding-body").innerHTML = step.html;
+  if ($("onboarding-prev")) $("onboarding-prev").disabled = onboardingIdx === 0;
+  if ($("onboarding-next")) {
+    $("onboarding-next").textContent =
+      onboardingIdx >= ONBOARDING_STEPS.length - 1 ? "完成" : "下一步";
+  }
+}
+
+async function openOnboarding(force = false) {
+  if (!force && localStorage.getItem("aw_onboarding_done") === "1") return;
+  onboardingIdx = 0;
+  renderOnboarding();
+  $("onboarding-dialog")?.showModal?.();
+}
+
+$("onboarding-btn")?.addEventListener("click", () => openOnboarding(true));
+$("onboarding-skip")?.addEventListener("click", () => {
+  localStorage.setItem("aw_onboarding_done", "1");
+  $("onboarding-dialog")?.close?.();
+});
+$("onboarding-prev")?.addEventListener("click", () => {
+  onboardingIdx = Math.max(0, onboardingIdx - 1);
+  renderOnboarding();
+});
+$("onboarding-next")?.addEventListener("click", async () => {
+  const step = ONBOARDING_STEPS[onboardingIdx];
+  try {
+    if (step.action) await step.action();
+  } catch (e) {
+    alert(e.message || String(e));
+    return;
+  }
+  if (onboardingIdx >= ONBOARDING_STEPS.length - 1) {
+    localStorage.setItem("aw_onboarding_done", "1");
+    $("onboarding-dialog")?.close?.();
+    return;
+  }
+  onboardingIdx += 1;
+  renderOnboarding();
+});
+
+$("export-me-btn")?.addEventListener("click", async () => {
+  try {
+    const data = await api("/api/users/me/export");
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `agent-workspace-export-${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  } catch (e) {
+    alert(e.message || String(e));
+  }
+});
+$("reencrypt-secrets-btn")?.addEventListener("click", async () => {
+  if (!(await AWNotify.confirm({ message: "使用当前 SECRET_KEY 重加密模型与连接器密钥？" }))) return;
+  try {
+    const r = await api("/api/admin/reencrypt-secrets", { method: "POST" });
+    if ($("ops-compliance-out")) {
+      $("ops-compliance-out").textContent = JSON.stringify(r, null, 2);
+    }
+  } catch (e) {
+    alert(e.message || String(e));
+  }
+});
+$("approval-matrix-btn")?.addEventListener("click", async () => {
+  try {
+    const r = await api("/api/approval-matrix");
+    if ($("ops-compliance-out")) {
+      $("ops-compliance-out").textContent = JSON.stringify(r, null, 2);
+    }
+  } catch (e) {
+    alert(e.message || String(e));
+  }
+});
+
 $("save-api-token").addEventListener("click", async () => {
   setApiToken($("api-token-input").value.trim());
   const tokenPill = $("token-presence-pill");
@@ -4099,6 +4208,9 @@ $("chat-images")?.addEventListener("change", async () => {
     }
     renderTemplates();
     refreshApprovalBadge().catch(() => {});
+    if (runtimeSettings && (!runtimeSettings.has_model || !localStorage.getItem("aw_onboarding_done"))) {
+      openOnboarding(false).catch(() => {});
+    }
     setInterval(() => {
       loadTasks().catch(() => {});
       refreshApprovalBadge().catch(() => {});

@@ -346,6 +346,20 @@ async def sql_query(task_id: str, args: dict[str, Any]) -> tuple[bool, str]:
                 result = await conn.execute(text(sql))
                 keys = list(result.keys())
                 rows = result.fetchmany(limit)
+        fmt = str(args.get("format") or "tsv").strip().lower()
+        if fmt == "csv":
+            import csv
+            import io
+
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            writer.writerow(keys)
+            for r in rows:
+                writer.writerow(["" if v is None else str(v)[:500] for v in r])
+            body = buf.getvalue()
+            incr("tool.sql_query")
+            incr("tool.sql_query_rows", float(len(rows)))
+            return True, f"共 {len(rows)} 行（CSV，最多 {limit}）\n{body}"
         lines = ["\t".join(keys)]
         for r in rows:
             lines.append("\t".join("" if v is None else str(v)[:200] for v in r))

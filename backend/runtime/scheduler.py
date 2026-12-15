@@ -96,6 +96,14 @@ class SchedulerLoop:
                     continue
                 if not cron_matches(row.cron, now.astimezone()):
                     continue
+                kind = (getattr(row, "job_kind", None) or "task").strip() or "task"
+                if kind == "host_probe":
+                    row.last_run_at = now
+                    row.next_run_at = now + timedelta(minutes=1)
+                    # Run outside this write txn after commit via flag
+                    session.info.setdefault("host_probe_jobs", []).append(row.name)
+                    logger.info("Scheduler queued host_probe from %s", row.name)
+                    continue
                 task = Task(
                     id=str(uuid.uuid4()),
                     name=row.task_name or row.name,
@@ -116,7 +124,17 @@ class SchedulerLoop:
                 row.last_run_at = now
                 row.next_run_at = now + timedelta(minutes=1)
                 logger.info("Scheduler enqueued task %s from %s", task.id, row.name)
+            probe_names = list(session.info.get("host_probe_jobs") or [])
             await _purge_old_audit(session, now)
+        if probe_names:
+            try:
+                from backend.runtime.alerts import maybe_fire_host_alerts
+                from backend.runtime.tools.host_tools import probe_hosts_batch
+
+                result = await probe_hosts_batch()
+                await maybe_fire_host_alerts(result)
+            except Exception:  # noqa: BLE001
+                logger.exception("scheduled host_probe failed (%s)", ",".join(probe_names))
 
 
 async def _purge_old_audit(session, now: datetime) -> None:

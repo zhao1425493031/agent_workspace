@@ -24,10 +24,10 @@ jobs:
         env:
           API_TOKEN: ci-test-token
           SECRET_KEY: ci-test-secret-key-please-change
-        run: python -m pytest tests -q
+        run: python -m pytest tests -q -p no:flask
       - name: Frontend unit tests
         run: node --test tests/frontend.test.cjs
-      - name: Alembic current
+      - name: Alembic current (SQLite)
         env:
           API_TOKEN: ci-test-token
           SECRET_KEY: ci-test-secret-key-please-change
@@ -41,7 +41,7 @@ jobs:
         env:
           API_TOKEN: ci-test-token
           SECRET_KEY: ci-test-secret-key-please-change
-        run: python -m pytest tests/test_packs_and_skills.py -q
+        run: python -m pytest tests/test_packs_and_skills.py tests/test_pack_deps.py -q -p no:flask
       - name: Demo eval harness
         env:
           API_TOKEN: ci-test-token
@@ -50,3 +50,52 @@ jobs:
         run: python evals/run_eval.py
       - name: Compose file present
         run: test -f docker-compose.yml && test -f Dockerfile
+
+  postgres-smoke:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: agent
+          POSTGRES_PASSWORD: agent
+          POSTGRES_DB: agent_workspace
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U agent -d agent_workspace"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Python deps
+        run: |
+          python -m pip install -U pip
+          pip install -r requirements.txt
+      - name: Alembic on Postgres
+        env:
+          API_TOKEN: ci-test-token
+          SECRET_KEY: ci-test-secret-key-please-change
+          DB_DIALECT: postgresql
+          DB_HOST: 127.0.0.1
+          DB_PORT: 5432
+          DB_USER: agent
+          DB_PASSWORD: agent
+          DB_NAME: agent_workspace
+          SCHEMA_BOOTSTRAP: alembic_only
+        run: alembic upgrade head
+      - name: Connectors + packs smoke on Postgres
+        env:
+          API_TOKEN: ci-test-token
+          SECRET_KEY: ci-test-secret-key-please-change
+          DB_DIALECT: postgresql
+          DB_HOST: 127.0.0.1
+          DB_PORT: 5432
+          DB_USER: agent
+          DB_PASSWORD: agent
+          DB_NAME: agent_workspace
+        run: python -m pytest tests/test_connectors.py tests/test_packs_and_skills.py tests/test_pack_deps.py -q -p no:flask

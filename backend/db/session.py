@@ -25,6 +25,7 @@ from backend.models import runtime as _runtime_models  # noqa: F401
 from backend.models import schedule as _schedule_models  # noqa: F401
 from backend.models import task as _task_models  # noqa: F401
 from backend.models import user as _user_models  # noqa: F401
+from backend.models import workspace as _workspace_models  # noqa: F401
 
 logger = logging.getLogger(__name__)
 

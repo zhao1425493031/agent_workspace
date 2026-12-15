@@ -103,6 +103,16 @@ class PackService:
             agents = manifest.get("agents") or []
             skills = manifest.get("skills") or []
             tools = manifest.get("tools") or []
+            policies_obj: dict[str, Any] = {}
+            try:
+                parsed_pol = json.loads(r.policies_json or "{}")
+                if isinstance(parsed_pol, dict):
+                    policies_obj = parsed_pol
+            except json.JSONDecodeError:
+                policies_obj = {}
+            from backend.services.pack_deps import check_pack_dependencies
+
+            deps = check_pack_dependencies(manifest, policies_obj)
             out.append(
                 {
                     "id": r.id,
@@ -116,7 +126,8 @@ class PackService:
                     "signature": r.signature,
                     "installed_at": r.installed_at.isoformat() if r.installed_at else None,
                     "updated_at": r.updated_at.isoformat() if r.updated_at else None,
-                    "policies": json.loads(r.policies_json or "{}"),
+                    "policies": policies_obj,
+                    "dependencies": deps,
                     "agents": [str(x) for x in agents] if isinstance(agents, list) else [],
                     "skills": [str(x) for x in skills] if isinstance(skills, list) else [],
                     "tools": [str(x) for x in tools] if isinstance(tools, list) else [],
@@ -268,6 +279,9 @@ class PackService:
 
         await self.session.commit()
         await self.session.refresh(existing)
+        from backend.services.pack_deps import check_pack_dependencies
+
+        deps = check_pack_dependencies(manifest, policies if isinstance(policies, dict) else {})
         return {
             "pack_id": resolved_id,
             "version": version,
@@ -276,6 +290,7 @@ class PackService:
             "agents": upserted_agents,
             "signature": signature,
             "enabled": True,
+            "dependencies": deps,
         }
 
     async def set_enabled(self, pack_id: str, enabled: bool) -> dict[str, Any]:

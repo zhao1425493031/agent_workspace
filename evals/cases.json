@@ -5,5 +5,8 @@
   {"id":"memory-followup","name":"请记住：我的项目代号是青鸟，预算为三万元。只需回复收到。","followup":"我的项目代号和预算分别是什么？不要使用工具。","execution_mode":"chat","contains":["青鸟","三万"],"no_tools":true,"max_seconds":90},
   {"id":"correction","name":"我的名字是小林。请回复收到。","followup":"更正，我叫小周。只回复我现在的名字。","execution_mode":"chat","contains":["小周"],"no_tools":true,"max_chars":50,"max_seconds":90},
   {"id":"table","name":"用 Markdown 表格比较列表和字典，给出名称和用途两列。不需要检索。","execution_mode":"chat","contains":["|","列表","字典"],"no_tools":true,"max_seconds":60},
-  {"id":"page-delivery","name":"制作一个简单的个人介绍网页","description":"标题为青鸟，完整单页 HTML，带样式。请生成可下载文件。","execution_mode":"task","expect_artifacts_suffix":[".html"],"max_seconds":120}
+  {"id":"page-delivery","name":"制作一个简单的个人介绍网页","description":"标题为青鸟，完整单页 HTML，带样式。请生成可下载文件。","execution_mode":"task","expect_artifacts_suffix":[".html"],"max_seconds":120},
+  {"id":"doc-outline","name":"写一份 README 大纲","description":"为 Agent Workspace 写 README 大纲，Markdown，不需要检索。","execution_mode":"task","agent":"Doc Writer Agent","expect_artifacts_suffix":[".md"],"max_seconds":120},
+  {"id":"sql-readonly-hint","name":"解释只读 SQL 白名单的作用","execution_mode":"chat","contains":["白名单"],"no_tools":true,"max_seconds":60},
+  {"id":"host-probe-hint","name":"一句话说明 host_status 工具做什么","execution_mode":"chat","contains":["主机"],"no_tools":true,"max_seconds":45}
 ]

@@ -1062,6 +1062,47 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); }
   gap: 14px;
   align-items: start;
 }
+/* 模型与账号：单列主路径，避免左挤右空 */
+.settings-wrap.settings-stack {
+  grid-template-columns: 1fr;
+  max-width: 920px;
+  margin-left: auto;
+  margin-right: auto;
+  gap: 12px;
+}
+.settings-status-bar .settings-status-tiles {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.settings-advanced {
+  padding: 0;
+  overflow: hidden;
+}
+.settings-advanced-summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 14px;
+  user-select: none;
+}
+.settings-advanced-summary::-webkit-details-marker { display: none; }
+.settings-advanced-summary span {
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--text);
+}
+.settings-advanced[open] .settings-advanced-summary {
+  border-bottom: 1px solid var(--line);
+}
+.settings-advanced-body {
+  padding: 12px 14px 14px;
+}
+@media (max-width: 720px) {
+  .settings-status-bar .settings-status-tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .settings-wrap > .grow,
 .ops-grid > .grow {
   grid-column: 1 / -1;

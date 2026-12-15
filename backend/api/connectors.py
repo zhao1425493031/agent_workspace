@@ -411,6 +411,44 @@ async def test_data_source(source_id: str, session: AsyncSession = Depends(get_d
     return {"ok": ok, "detail": detail}
 
 
+class DataSourceQueryBody(BaseModel):
+    sql: str = Field(min_length=1, max_length=8000)
+    limit: int = Field(default=50, ge=1, le=200)
+    format: str = Field(default="csv", pattern="^(csv|tsv)$")
+
+
+@router.post("/api/data-sources/{source_id}/query", dependencies=[Depends(require_api_token)])
+async def query_data_source(
+    source_id: str, payload: DataSourceQueryBody, session: AsyncSession = Depends(get_db)
+):
+    """Run a read-only allowlisted SELECT and return CSV/TSV for UI download."""
+    from backend.runtime.tools.db_tools import sql_query
+    from fastapi.responses import PlainTextResponse
+
+    row = await session.get(DataSource, source_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="数据源不存在")
+    ok, text_out = await sql_query(
+        "api",
+        {
+            "source_id": source_id,
+            "sql": payload.sql,
+            "limit": payload.limit,
+            "format": payload.format,
+        },
+    )
+    if not ok:
+        raise HTTPException(status_code=400, detail=text_out)
+    # Strip the leading status line for pure CSV body when possible
+    body = text_out
+    if "\n" in text_out:
+        first, rest = text_out.split("\n", 1)
+        if first.startswith("共 ") and rest.strip():
+            body = rest
+    media = "text/csv; charset=utf-8" if payload.format == "csv" else "text/tab-separated-values; charset=utf-8"
+    return PlainTextResponse(body, media_type=media)
+
+
 @router.get("/api/hosts", dependencies=[Depends(require_api_token)])
 async def list_hosts(session: AsyncSession = Depends(get_db)):
     from backend.runtime.tools.host_tools import host_fleet_stats

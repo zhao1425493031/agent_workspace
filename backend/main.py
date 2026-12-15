@@ -8,7 +8,19 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from backend.api import auth, catalog, connectors, evals_api, health, memory, ops, packs, tasks, uploads
+from backend.api import (
+    auth,
+    catalog,
+    connectors,
+    evals_api,
+    health,
+    memory,
+    ops,
+    packs,
+    tasks,
+    uploads,
+    workspaces,
+)
 from backend.core.config import FRONTEND_DIR, get_settings
 from backend.core.logging_setup import setup_logging
 from backend.db.seed import seed_defaults
@@ -125,6 +137,7 @@ app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(ops.router)
 app.include_router(connectors.router)
+app.include_router(workspaces.router)
 app.include_router(tasks.router)
 app.include_router(tasks.share_router)
 app.include_router(catalog.router)

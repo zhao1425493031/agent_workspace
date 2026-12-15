@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import secrets
 import uuid
 from datetime import datetime, timezone
@@ -429,28 +430,45 @@ async def export_me(request: Request, session: AsyncSession = Depends(get_db)):
 async def reencrypt_secrets(request: Request, session: AsyncSession = Depends(get_db)):
     from backend.core.crypto import decrypt_secret, encrypt_secret
     from backend.models.agent import ModelConfig
+    from backend.models.connectors import DataSource, HostTarget
 
-    rows = (await session.execute(select(ModelConfig))).scalars().all()
-    count = 0
-    for row in rows:
-        raw = getattr(row, "api_key_encrypted", None) or getattr(row, "api_key", None) or ""
+    counts = {"models": 0, "datasources": 0, "hosts": 0}
+
+    def _re(raw: str) -> str | None:
         if not raw:
-            continue
+            return None
         try:
-            plain = decrypt_secret(raw)
-            enc = encrypt_secret(plain)
+            return encrypt_secret(decrypt_secret(raw))
         except Exception:  # noqa: BLE001
+            return None
+
+    for row in (await session.execute(select(ModelConfig))).scalars().all():
+        raw = getattr(row, "api_key_encrypted", None) or ""
+        enc = _re(raw)
+        if enc is None:
             continue
-        if hasattr(row, "api_key_encrypted"):
-            row.api_key_encrypted = enc
-        count += 1
+        row.api_key_encrypted = enc
+        counts["models"] += 1
+    for row in (await session.execute(select(DataSource))).scalars().all():
+        enc = _re(row.dsn_encrypted or "")
+        if enc is None:
+            continue
+        row.dsn_encrypted = enc
+        counts["datasources"] += 1
+    for row in (await session.execute(select(HostTarget))).scalars().all():
+        enc = _re(row.secret_encrypted or "")
+        if enc is None:
+            continue
+        row.secret_encrypted = enc
+        counts["hosts"] += 1
     await session.commit()
     actor = actor_from_request(request)
+    total = sum(counts.values())
     await write_audit(
         action="crypto.reencrypt",
         actor=actor.actor,
         role=actor.role,
-        resource="models",
-        detail=f"count={count}",
+        resource="secrets",
+        detail=json.dumps(counts, ensure_ascii=False),
     )
-    return {"reencrypted": count}
+    return {"reencrypted": total, "counts": counts}

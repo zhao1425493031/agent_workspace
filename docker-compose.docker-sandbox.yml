@@ -1,0 +1,14 @@
+# Optional overlay: mount docker.sock for SHELL_BACKEND=docker
+# Usage:
+#   SHELL_BACKEND=docker docker compose -f docker-compose.yml -f docker-compose.docker-sandbox.yml up -d
+services:
+  api:
+    environment:
+      SHELL_BACKEND: docker
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+  worker:
+    environment:
+      SHELL_BACKEND: docker
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock

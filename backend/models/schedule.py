@@ -14,6 +14,8 @@ class Schedule(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     cron: Mapped[str] = mapped_column(String(64), nullable=False, default="0 * * * *")
+    # task = create agent task | host_probe = run SSH probe batch
+    job_kind: Mapped[str] = mapped_column(String(32), nullable=False, default="task")
     agent: Mapped[str] = mapped_column(String(64), nullable=False, default="Orchestrator")
     task_name: Mapped[str] = mapped_column(String(120), nullable=False, default="")
     task_description: Mapped[str] = mapped_column(Text, nullable=False, default="")

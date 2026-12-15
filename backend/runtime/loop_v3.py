@@ -20,7 +20,7 @@ from backend.runtime.context import maybe_compress_messages
 from backend.runtime.conversation import (
     compose_initial_user_text,
     load_conversation,
-    route_mode,
+    route_mode_async,
     save_answer,
 )
 from backend.runtime.delivery import finalize_delivery, infer_delivery_kind, extract_embedded_files, list_artifact_names
@@ -64,7 +64,7 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
         (content_as_text(m["content"]) for m in reversed(history) if m["role"] == "user"),
         name,
     )
-    mode = route_mode(latest, requested)
+    mode = await route_mode_async(latest, requested)
     kind = infer_delivery_kind(latest) if mode == "task" else "generic"
     allowed, schemas, mcp = _tools_for_agent(agent, db_tools)
     if child:
@@ -265,6 +265,7 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
                     db_tool = next((t for t in db_tools if t.name == tool), None)
                     risk = (db_tool.risk_level or risk) if db_tool else risk
                     # Local sandbox deliverables skip HITL; shell/admin still require approval.
+                    # Pack policies.approval_required_tools always force HITL.
                     approved = True
                     skip_approval = {
                         "write_file",
@@ -273,9 +274,26 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
                         "deploy_compose_hint",
                         "create_archive",
                     }
-                    if (risk in {"write", "admin"} and tool not in skip_approval) or tool == "run_shell":
-                        approved = await request_and_wait_approval(task_id, tool, args,
-                            reason=f"确认执行 {tool}", force=tool == "run_shell")
+                    try:
+                        from backend.runtime.pack_policies import approval_required_tools
+
+                        pack_force = tool in await approval_required_tools()
+                    except Exception:  # noqa: BLE001
+                        pack_force = False
+                    needs_approval = (
+                        pack_force
+                        or tool == "run_shell"
+                        or (risk in {"write", "admin"} and tool not in skip_approval)
+                    )
+                    if needs_approval:
+                        approved = await request_and_wait_approval(
+                            task_id,
+                            tool,
+                            args,
+                            reason=f"确认执行 {tool}"
+                            + ("（能力包策略）" if pack_force else ""),
+                            force=tool == "run_shell" or pack_force,
+                        )
                     if approved:
                         ok, result = await execute_tool(task_id, tool, args, mcp_config=mcp.get(tool))
                     else:
