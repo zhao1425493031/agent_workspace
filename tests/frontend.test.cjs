@@ -92,3 +92,20 @@ test('authoritative final content catches up without dropping queued characters'
   const p=pacedStream();p.stream.append('你好');p.advance();
   p.stream.replace('你好，完整答案。');p.drain();assert.equal(p.outputs.at(-1),'你好，完整答案。');
 });
+
+test('memory_inject events project as memory nodes', () => {
+  const items = project(
+    [{id:'u',role:'user',content:'hi',created_at:'2026-12-16T01:00:00Z'}],
+    [{seq:1,event_type:'memory_inject',created_at:'2026-12-16T01:00:01Z',title:'参考记忆',payload:{items:[{id:'m1',title:'偏好',score:0.9}]}}],
+    [],
+    'running'
+  );
+  assert.ok(items.some((n) => n.type === 'memory'));
+  assert.equal(items.find((n) => n.type === 'memory').items[0].title, '偏好');
+});
+
+test('hitl-box is retired in index markup', () => {
+  const html = fs.readFileSync('frontend/index.html', 'utf8');
+  assert.ok(html.includes('hitl-box retired') || html.includes('请在下方输入框回复'));
+  assert.ok(html.includes('id="hitl-box"') && html.includes('aria-hidden="true"'));
+});

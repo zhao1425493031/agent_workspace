@@ -9,7 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/assets/css/app.css?v=3.3.19">
   <link rel="stylesheet" href="/assets/css/workspace.css?v=3.3.16">
-  <link rel="stylesheet" href="/assets/css/timeline.css?v=3.3.21">
+  <link rel="stylesheet" href="/assets/css/timeline.css?v=3.3.22">
   <link rel="stylesheet" href="/assets/css/notify.css?v=3.3.16">
 </head>
 <body>
@@ -283,14 +283,15 @@
           </details>
           <div class="action-dock">
             <div id="approval-banner" class="approval-banner" hidden></div>
-            <div id="hitl-box" class="hitl-box" hidden>
+            <!-- hitl-box retired: use timeline question + main composer -->
+            <div id="hitl-box" class="hitl-box" hidden aria-hidden="true">
               <div>
                 <b>需要你的确认</b>
-                <div class="hint" id="hitl-question">助手正在等待回复</div>
+                <div class="hint" id="hitl-question">请在下方输入框回复</div>
               </div>
               <div class="actions">
-                <input id="hitl-input" placeholder="输入补充说明…" aria-label="补充说明" autocomplete="off" data-lpignore="true" data-1p-ignore>
-                <button class="primary" id="hitl-send" type="button">发送</button>
+                <input id="hitl-input" placeholder="已停用，请用主输入框" aria-label="补充说明" autocomplete="off" data-lpignore="true" data-1p-ignore disabled>
+                <button class="primary" id="hitl-send" type="button" hidden>发送</button>
               </div>
             </div>
           </div>
@@ -862,11 +863,11 @@
 
   <script src="/assets/js/chat-ui.js?v=3.3.2"></script>
   <script src="/assets/js/smooth-stream.js?v=3.3.2"></script>
-  <script src="/assets/js/timeline-ui.js?v=3.3.21"></script>
+  <script src="/assets/js/timeline-ui.js?v=3.3.22"></script>
   <script src="/assets/js/modules/auth.js?v=3.3.2"></script>
   <script src="/assets/js/modules/paged-list.js?v=3.3.2"></script>
   <script src="/assets/js/modules/settings-view.js?v=3.3.2"></script>
   <script src="/assets/js/modules/ui-notify.js?v=3.3.14"></script>
-  <script src="/assets/js/app.js?v=3.3.21"></script>
+  <script src="/assets/js/app.js?v=3.3.22"></script>
 </body>
 </html>

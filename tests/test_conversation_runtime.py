@@ -160,7 +160,7 @@ async def test_missing_html_fails_acceptance_after_one_retry(runtime, monkeypatc
         await session.commit()
     complete = AsyncMock(return_value={"content":"已经完成网页。"})
     monkeypatch.setattr(loop_v3, "chat_completion_stream", complete)
-    with pytest.raises(Exception, match="未通过交付验收"):
+    with pytest.raises(Exception, match="交付验收失败|未通过交付验收|missing_file"):
         await loop_v3.run_turn("t", "Main Agent", "制作一个网页", "")
     assert complete.await_count == 2
 
@@ -274,6 +274,25 @@ async def test_human_reply_commits_before_event_write(runtime):
     await post_user_message("t", "中文")
     ok, text = await asyncio.wait_for(asking, 3)
     assert ok and "中文" in text
+
+
+@pytest.mark.asyncio
+async def test_hitl_ignores_followup_kind(runtime):
+    from backend.runtime.hitl import ask_user, consume_pending_messages
+    factory, _ = runtime
+    async with factory() as session:
+        (await session.get(TaskMessage, "u")).consumed = 1
+        await session.commit()
+    asking = asyncio.create_task(ask_user("t", {"question": "选一个"}))
+    await asyncio.sleep(0.05)
+    await post_user_message("t", "这是追问不是 HITL", reply_kind="followup")
+    await asyncio.sleep(0.2)
+    assert not asking.done()
+    pending = await consume_pending_messages("t")
+    assert pending and "追问" in str(pending[0])
+    await post_user_message("t", "选 A", reply_kind="hitl")
+    ok, text = await asyncio.wait_for(asking, 3)
+    assert ok and "选 A" in text
 
 
 @pytest.mark.asyncio

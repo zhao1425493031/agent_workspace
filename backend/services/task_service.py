@@ -127,14 +127,6 @@ class TaskService:
         name = payload.name.strip()
         if not name:
             raise HTTPException(status_code=422, detail="任务名称不能为空")
-        agent_row = (
-            await self.session.execute(
-                select(Agent).where(Agent.name == payload.agent, Agent.enabled.is_(True))
-            )
-        ).scalar_one_or_none()
-        if agent_row is None:
-            raise HTTPException(status_code=422, detail="无效或已禁用的 Agent")
-
         now = _utcnow()
         images = [u for u in (payload.image_urls or []) if isinstance(u, str) and u.strip()][:5]
         from backend.runtime.attachments import attachments_from_payload
@@ -154,11 +146,27 @@ class TaskService:
                 validate_repo_root(repo.root_path)
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=f"仓库路径无效：{exc}") from exc
+
+        agent_name = payload.agent
+        if payload.execution_mode == "auto":
+            from backend.runtime.agent_route import suggest_agent
+
+            suggested = suggest_agent(f"{name}\n{payload.description}", repo_id=repo_id)
+            if suggested:
+                agent_name = suggested
+
+        agent_row = (
+            await self.session.execute(
+                select(Agent).where(Agent.name == agent_name, Agent.enabled.is_(True))
+            )
+        ).scalar_one_or_none()
+        if agent_row is None:
+            raise HTTPException(status_code=422, detail="无效或已禁用的 Agent")
         task = Task(
             id=str(uuid.uuid4()),
             name=name,
             description=payload.description.strip(),
-            agent=payload.agent,
+            agent=agent_name,
             execution_mode=payload.execution_mode,
             status="pending",
             result="",

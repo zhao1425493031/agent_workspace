@@ -1,7 +1,7 @@
 {
   "id": "code-review",
   "name": "Code Review",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "代码审阅：正确性、安全、可维护性与测试建议",
   "tools": ["read_file", "list_dir", "run_shell", "write_file", "ask_user", "handoff_to_agent", "repo_status", "repo_diff"],
   "agents": ["Code Review Agent"],

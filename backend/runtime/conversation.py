@@ -151,14 +151,25 @@ def route_mode(text: str, requested: str) -> str:
     """Heuristic chat/task routing (sync; used by tests and as LLM fallback)."""
     if requested in {"chat", "task"}:
         return requested
-    if text.strip().lower().startswith(("如何", "怎样", "怎么", "什么是", "解释", "how to ", "what is ", "explain ")):
+    blob = text.strip().lower()
+    # Questions about how/what stay in chat even if they contain action nouns.
+    if blob.startswith(("如何", "怎样", "怎么", "什么是", "解释", "why ", "how to ", "what is ", "explain ")):
+        return "chat"
+    if any(blob.startswith(p) for p in ("请问", "告诉我", "简单说", "一句话")) and not any(
+        k in blob for k in ("写一个", "制作", "生成文件", "改仓库", "导出")
+    ):
+        return "chat"
+    greetings = ("你好", "您好", "嗨", "hi", "hello", "谢谢", "感谢", "早上好", "晚安")
+    if blob in greetings or (len(blob) <= 8 and any(g in blob for g in greetings)):
         return "chat"
     # Only explicit production/action requests activate the execution workflow.
-    actions = ("打包", "zip", "压缩包", "制作", "创建", "生成", "写一个", "写一份", "帮我写", "开发", "修复", "重构",
-               "做一个", "做一版", "执行", "保存为", "导出", "调研", "改代码", "改仓库", "审阅", "code review",
-               "更新 readme", "写 readme", "build ", "create ",
-               "implement ", "fix ", "write ", "research ", "refactor ", "review ")
-    return "task" if any(k in text.lower() for k in actions) else "chat"
+    actions = (
+        "打包", "zip", "压缩包", "制作", "创建", "生成", "写一个", "写一份", "帮我写", "开发", "修复", "重构",
+        "做一个", "做一版", "执行", "保存为", "导出", "调研", "改代码", "改仓库", "审阅", "code review",
+        "更新 readme", "写 readme", "对本仓库", "扫描仓库", "build ", "create ",
+        "implement ", "fix ", "write ", "research ", "refactor ", "review ",
+    )
+    return "task" if any(k in blob for k in actions) else "chat"
 
 
 async def route_mode_async(text: str, requested: str) -> str:

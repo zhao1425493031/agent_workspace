@@ -162,6 +162,14 @@ async def list_agents(
     return await CatalogService(session).list_agents(enabled_only=enabled_only)
 
 
+@router.get("/api/agents/suggest")
+async def suggest_agent_route(text: str = "", repo_id: str = "") -> dict:
+    from backend.runtime.agent_route import suggest_agent
+
+    agent = suggest_agent(text, repo_id=repo_id or None)
+    return {"agent": agent}
+
+
 @router.post(
     "/api/agents",
     response_model=AgentRead,

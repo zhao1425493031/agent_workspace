@@ -89,6 +89,8 @@ async def list_memory(
             limit=min(limit, 50),
             created_by=owner,
             admin=actor.is_admin,
+            min_score=0.05,
+            require_score=False,
         )
     stmt = select(TaskMemory).order_by(TaskMemory.created_at.desc()).limit(limit)
     if not actor.is_admin:

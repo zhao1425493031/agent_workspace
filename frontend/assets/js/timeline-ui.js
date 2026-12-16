@@ -47,6 +47,9 @@
         nodes.push({type:"activity", key:"e-"+e.seq, at:stamp(e.created_at), order:e.seq, title:e.title || "分段继续", agent:p.agent || "Workspace", state:"done", content:e.content || ""});
       } else if (e.event_type === "approval" && (p.status === "pending" || p.hitl)) {
         nodes.push({type:"question", key:"q-"+e.seq, at:stamp(e.created_at), order:e.seq, content:e.content, approvalId:p.approval_id});
+      } else if (e.event_type === "memory_inject") {
+        const items = Array.isArray(p.items) ? p.items : [];
+        nodes.push({type:"memory", key:"mem-"+e.seq, at:stamp(e.created_at), order:e.seq, items, title:e.title || "参考记忆"});
       } else if (e.event_type === "response_end" && p.has_tools && !p.child && e.content) {
         // Skip tool-turn narration when the final assistant message already covers it.
         const covered = msgs.some(m => m.role === "assistant" && m.content && (
@@ -108,20 +111,34 @@
     const nodes = project(messages, [...events.values()], data.artifacts, data.status);
     let html = '<div class="thread-date"><span></span>这段对话<span></span></div>', group = [];
     const flush = () => { if (group.length) html += activity(group); group = []; };
-    const streamAt = stamp(partialAt);
     let partialInserted = false;
+    // Index-based: insert live bubble before the first user message that follows
+    // the last assistant message (do not rely on timestamps).
+    let lastAssistantIdx = -1;
+    for (let i = 0; i < messages.length; i++) {
+      if (messages[i].role === "assistant") lastAssistantIdx = i;
+    }
+    const followUpUserIds = new Set(
+      messages
+        .filter((m, i) => m.role === "user" && i > lastAssistantIdx)
+        .map((m) => m.id)
+    );
     const insertLiveBeforeFollowUp = (n) => {
-      if (!partial || partialInserted || n.type !== "message" || n.role !== "user") return;
-      // Follow-ups posted after response_start belong after the in-flight answer.
-      if (streamAt && n.at > streamAt) {
-        flush();
-        html += liveResponseHtml();
-        partialInserted = true;
-      }
+      if ((!partial && !streamOpen) || partialInserted) return;
+      if (n.type !== "message" || n.role !== "user") return;
+      if (!followUpUserIds.has(n.id) && !String(n.id || "").startsWith("local-user-")) return;
+      flush();
+      html += liveResponseHtml();
+      partialInserted = true;
     };
     for (const n of nodes) {
       insertLiveBeforeFollowUp(n);
       if (n.type === "activity") { group.push(n); continue; } flush();
+      if (n.type === "memory") {
+        const rows = (n.items || []).map((it) => `<li><code>${esc(it.title || it.id || "")}</code>${it.score != null ? ` <small>${Number(it.score).toFixed(2)}</small>` : ""}</li>`).join("");
+        html += `<section class="thread-node memory-node"><span class="thread-dot memory-dot">※</span><details class="memory-inject"><summary>${esc(n.title || "参考记忆")}</summary><ul>${rows || "<li>（无条目）</li>"}</ul></details></section>`;
+        continue;
+      }
       if (n.type === "message" || n.type === "narration") {
         const user = n.role === "user";
         const atts = Array.isArray(n.attachments) ? n.attachments : [];
@@ -189,11 +206,16 @@
   function mergeMessages(incoming) {
     if (!incoming?.length) return messages;
     const known = new Set(incoming.map(m => m.id));
+    const byServerId = new Map(incoming.map(m => [m.id, m]));
     const serverContents = new Set(incoming.filter(m => m.role === "user").map(m => m.content));
-    // Drop optimistic local bubbles once the server echo arrives.
+    // Drop optimistic local bubbles once the server echo arrives (prefer message_id).
     const extras = messages.filter(m => {
       if (known.has(m.id)) return false;
-      if (String(m.id || "").startsWith("local-user-") && serverContents.has(m.content)) return false;
+      const local = String(m.id || "");
+      if (local.startsWith("local-user-")) {
+        if (m.server_id && byServerId.has(m.server_id)) return false;
+        if (serverContents.has(m.content)) return false;
+      }
       return true;
     });
     return extras.length ? [...incoming, ...extras] : incoming;
@@ -267,14 +289,18 @@
       if (!message?.content && !(message?.attachments || []).length) return;
       const id = message.id || ("local-user-" + Date.now());
       if (messages.some(m => m.id === id || (m.role === "user" && m.content === message.content && Math.abs(stamp(m.created_at) - stamp(message.created_at || Date.now())) < 2000))) return;
-      messages = [...messages, {id, role:"user", content:message.content || "", attachments: message.attachments || [], created_at:message.created_at || new Date().toISOString()}];
+      messages = [...messages, {id, role:"user", content:message.content || "", attachments: message.attachments || [], created_at:message.created_at || new Date().toISOString(), server_id: message.server_id || null}];
       cache = "";
       render();
     },
     event(e) { if (received.has(e.seq)) return;received.add(e.seq);eventQueue.push(e);pumpEvents(); },
     state(text) { if (lastState === text) return; lastState=text; const el=document.getElementById("chat-state"); if(el) el.textContent=text; },
     clear() { resetStream();received.clear();data={}; messages=[];events.clear();partial="";cache="";document.getElementById("chat-messages").innerHTML=""; },
-    latest() { const box=document.getElementById("chat-messages"); box.scrollTo({top:box.scrollHeight, behavior:"smooth"}); }
+    latest() { const box=document.getElementById("chat-messages"); box.scrollTo({top:box.scrollHeight, behavior:"smooth"}); },
+    lastEventSeq() { return Math.max(0, ...[...events.keys()].filter((k) => typeof k === "number"), ...[...received].filter((k) => typeof k === "number")); },
+    markServerUser(localId, serverId) {
+      messages = messages.map((m) => (m.id === localId ? {...m, server_id: serverId} : m));
+    }
   };
   document.addEventListener("click", async e => {
     const copy=e.target.closest(".timeline-copy"), quote=e.target.closest(".timeline-quote"), file=e.target.closest("[data-preview-id]"), approval=e.target.closest("[data-thread-approval]");

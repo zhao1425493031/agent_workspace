@@ -104,5 +104,8 @@ async def test_check_delivery_still_fails_without_files(tmp_path, monkeypatch):
         )
         await session.commit()
     issues = await check_delivery(task_id, "做一个宣传主页", "page", "口头说完了")
-    assert issues and "html" in issues[0].lower()
+    assert issues
+    first = issues[0]
+    blob = (first.get("message") if isinstance(first, dict) else str(first)).lower()
+    assert "html" in blob
     await engine.dispose()

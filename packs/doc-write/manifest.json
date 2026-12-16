@@ -1,9 +1,9 @@
 {
   "id": "doc-write",
   "name": "Document Write",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "技术文档 / 纪要 / README 结构化写作与交付",
-  "tools": ["write_file", "read_file", "list_dir", "web_search", "fetch_url", "ask_user", "handoff_to_agent", "repo_status"],
+  "tools": ["write_file", "read_file", "list_dir", "web_search", "fetch_url", "ask_user", "handoff_to_agent", "repo_status", "repo_diff"],
   "agents": ["Doc Writer Agent"],
   "skills": ["doc-outline"],
   "policies": {

@@ -47,6 +47,7 @@ class Task(Base):
     created_by: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     workspace_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     repo_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    pending_hitl_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

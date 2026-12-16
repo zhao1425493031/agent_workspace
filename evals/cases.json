@@ -8,5 +8,8 @@
   {"id":"page-delivery","name":"制作一个简单的个人介绍网页","description":"标题为青鸟，完整单页 HTML，带样式。请生成可下载文件。","execution_mode":"task","expect_artifacts_suffix":[".html"],"max_seconds":120},
   {"id":"doc-outline","name":"写一份 README 大纲","description":"为 Agent Workspace 写 README 大纲，Markdown，不需要检索。","execution_mode":"task","agent":"Doc Writer Agent","expect_artifacts_suffix":[".md"],"max_seconds":120},
   {"id":"sql-readonly-hint","name":"解释只读 SQL 白名单的作用","execution_mode":"chat","contains":["白名单"],"no_tools":true,"max_seconds":60},
-  {"id":"host-probe-hint","name":"一句话说明 host_status 工具做什么","execution_mode":"chat","contains":["主机"],"no_tools":true,"max_seconds":45}
+  {"id":"host-probe-hint","name":"一句话说明 host_status 工具做什么","execution_mode":"chat","contains":["主机"],"no_tools":true,"max_seconds":45},
+  {"id":"memory-correction","name":"请记住：我的代号是星河。只需回复收到。","followup":"更正，我的代号是晨星。只回复我现在的代号。","execution_mode":"chat","contains":["晨星"],"no_tools":true,"max_chars":40,"max_seconds":90},
+  {"id":"code-review-hint","name":"对本仓库做一次 code review","description":"只输出审阅大纲与检查维度列表，不要调用工具。","execution_mode":"task","agent":"Code Review Agent","contains":["摘要","级别"],"no_tools":true,"max_seconds":90},
+  {"id":"doc-write-readme","name":"写一份 README 大纲","description":"为示例项目写 README 三级大纲，Markdown。","execution_mode":"task","agent":"Doc Writer Agent","expect_artifacts_suffix":[".md"],"max_seconds":120}
 ]

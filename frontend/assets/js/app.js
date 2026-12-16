@@ -103,6 +103,10 @@ let currentArtifacts = [];
 let artifactRenderKey = "";
 let previewVersion = 0;
 let taskRailKey = "";
+let streamReconnectTimer = null;
+let streamOpenVersion = 0;
+let repoChangesDebounce = null;
+let activeRepoPanelId = null;
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (c) => ({
@@ -606,14 +610,26 @@ function renderReposList() {
         btn.addEventListener("click", async () => {
           try {
             const st = await api(`/api/repos/${btn.dataset.repoStatus}/status`);
-            alert(st.status_text || JSON.stringify(st.changed_files || [], null, 2));
+            const files = (st.changed_files || []).slice(0, 20).map((f) => `${f.status} ${f.path}`).join("\n");
+            await AWNotify.alert({
+              title: "仓库状态",
+              message: `${st.status_text || ""}\n${files || "(干净)"}`.slice(0, 1800),
+            });
           } catch (e) {
-            alert(e.message || String(e));
+            await AWNotify.alert({ type: "error", message: e.message || String(e) });
           }
         });
       });
     },
   });
+}
+
+function scheduleRepoChangesRefresh(taskId) {
+  if (!taskId) return;
+  clearTimeout(repoChangesDebounce);
+  repoChangesDebounce = setTimeout(() => {
+    refreshTaskRepoChanges(taskId).catch(() => {});
+  }, 500);
 }
 
 async function refreshTaskRepoChanges(taskId) {
@@ -624,20 +640,64 @@ async function refreshTaskRepoChanges(taskId) {
     if (!data.repo_id) {
       box.classList.add("hidden");
       box.innerHTML = "";
+      activeRepoPanelId = null;
       return;
     }
+    activeRepoPanelId = data.repo_id;
     box.classList.remove("hidden");
     const files = data.changed_files || [];
     box.innerHTML = `
       <div class="panel-head-row"><h3>仓库变更</h3><small>${escapeHtml(data.repo_name || "")}</small></div>
       <p class="hint">${escapeHtml((data.root_path || "").slice(0, 120))}</p>
-      <ul class="hint" style="margin:8px 0;padding-left:18px">
+      <ul class="repo-change-list" style="margin:8px 0;padding-left:0;list-style:none">
         ${files.length ? files.slice(0, 40).map((f) =>
-          `<li><code>${escapeHtml(f.status)}</code> ${escapeHtml(f.path)}</li>`
-        ).join("") : "<li>（工作区干净或非 git）</li>"}
+          `<li class="repo-change-row">
+            <button type="button" class="ghost tiny repo-diff-btn" data-repo-path="${escapeHtml(f.path)}" data-repo-id="${escapeHtml(data.repo_id)}">
+              <code>${escapeHtml(f.status)}</code> ${escapeHtml(f.path)}
+            </button>
+            <button type="button" class="ghost tiny danger repo-restore-btn" data-repo-path="${escapeHtml(f.path)}" data-repo-id="${escapeHtml(data.repo_id)}">回退</button>
+          </li>`
+        ).join("") : "<li class=\"hint\">（工作区干净或非 git）</li>"}
       </ul>
+      <pre id="repo-diff-view" class="repo-diff-view hint" hidden></pre>
       <button class="ghost tiny" type="button" id="repo-changes-refresh">刷新</button>`;
     $("repo-changes-refresh")?.addEventListener("click", () => refreshTaskRepoChanges(taskId));
+    box.querySelectorAll(".repo-diff-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const view = $("repo-diff-view");
+        if (!view) return;
+        view.hidden = false;
+        view.textContent = "加载 diff…";
+        try {
+          const q = encodeURIComponent(btn.dataset.repoPath || "");
+          const diff = await api(`/api/repos/${btn.dataset.repoId}/diff?path=${q}`);
+          view.textContent = diff.diff || diff.text || "(无 diff)";
+        } catch (err) {
+          view.textContent = err.message || String(err);
+        }
+      });
+    });
+    box.querySelectorAll(".repo-restore-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const path = btn.dataset.repoPath || "";
+        if (!(await AWNotify.confirm({
+          danger: true,
+          title: "回退文件",
+          message: `将用 HEAD 版本覆盖：\n${path}\n未提交改动会丢失。`,
+          confirmLabel: "回退",
+        }))) return;
+        try {
+          await api(`/api/repos/${btn.dataset.repoId}/restore`, {
+            method: "POST",
+            body: JSON.stringify({ path }),
+          });
+          await refreshTaskRepoChanges(taskId);
+          WorkspaceChat.state(`已回退 ${path}`);
+        } catch (err) {
+          WorkspaceChat.state(err.message || String(err));
+        }
+      });
+    });
   } catch {
     box.classList.add("hidden");
   }
@@ -1060,6 +1120,31 @@ function renderReadyBanner() {
   banner.textContent = `已就绪 · ${runtimeSettings.model_count} 个模型可用`;
 }
 
+function approvalArgSummary(item) {
+  let args = {};
+  try {
+    args = typeof item.arguments_json === "string"
+      ? JSON.parse(item.arguments_json || "{}")
+      : (item.arguments || item.arguments_json || {});
+  } catch {
+    args = {};
+  }
+  if (!args || typeof args !== "object") return "";
+  const tool = item.tool_name || "";
+  if (tool === "run_shell" || tool === "shell") {
+    const cmd = String(args.command || args.cmd || "").trim();
+    return cmd ? `命令：${cmd.slice(0, 160)}` : "";
+  }
+  if (tool === "write_file") {
+    const path = String(args.path || args.name || "").trim();
+    const bytes = args.content != null ? String(args.content).length : null;
+    return path ? `路径：${path}${bytes != null ? ` · ${bytes} 字符` : ""}` : "";
+  }
+  const keys = Object.keys(args).slice(0, 3);
+  if (!keys.length) return "";
+  return keys.map((k) => `${k}=${String(args[k]).slice(0, 40)}`).join(" · ");
+}
+
 function renderApproval(approvals) {
   const banner = $("approval-banner");
   const pending = (approvals || []).filter((a) => a.status === "pending");
@@ -1069,9 +1154,13 @@ function renderApproval(approvals) {
     return;
   }
   const item = pending[0];
+  const detail = approvalArgSummary(item);
   banner.hidden = false;
   banner.innerHTML = `
-    <div><b>需要确认：${escapeHtml(toolLabel(item.tool_name))}</b><div class="hint">${escapeHtml(item.reason || "")}</div></div>
+    <div><b>需要确认：${escapeHtml(toolLabel(item.tool_name))}</b>
+      <div class="hint">${escapeHtml(item.reason || "")}</div>
+      ${detail ? `<div class="hint approval-args">${escapeHtml(detail)}</div>` : ""}
+    </div>
     <div class="actions">
       <button class="ghost danger" data-decide="0" data-id="${escapeHtml(item.id)}">拒绝</button>
       <button class="primary" data-decide="1" data-id="${escapeHtml(item.id)}">批准</button>
@@ -1222,12 +1311,113 @@ function renderStats(stats) {
     <div class="stat"><span>全部</span><b>${stats.total || 0}</b></div>`;
 }
 
+function saveScrollPosition(taskId) {
+  const box = $("chat-messages");
+  if (!box || !taskId) return;
+  try { sessionStorage.setItem("aw_scroll_" + taskId, String(box.scrollTop)); } catch { /* ignore */ }
+}
+
+function restoreScrollPosition(taskId) {
+  const box = $("chat-messages");
+  if (!box || !taskId) return;
+  try {
+    const raw = sessionStorage.getItem("aw_scroll_" + taskId);
+    if (raw == null) return;
+    const top = Number(raw);
+    if (Number.isFinite(top)) box.scrollTop = top;
+  } catch { /* ignore */ }
+}
+
+function connectTaskStream(taskId, afterSeq, meta) {
+  if (["completed", "failed", "cancelled", "timed_out"].includes(meta?.status)) return;
+  const openVersion = streamOpenVersion;
+  const token = encodeURIComponent(getApiToken());
+  const seq = Math.max(0, Number(afterSeq) || 0, ...renderedSeq, WorkspaceChat.lastEventSeq?.() || 0);
+  closeStream();
+  eventSource = new EventSource(
+    `/api/tasks/${encodeURIComponent(taskId)}/stream?access_token=${token}&after_seq=${seq}`
+  );
+  eventSource.addEventListener("timeline", (msg) => {
+    if (activeTaskId !== taskId || openVersion !== streamOpenVersion) return;
+    const event = JSON.parse(msg.data);
+    if (renderedSeq.has(event.seq)) return;
+    WorkspaceChat.event(event);
+    if (event.event_type === "artifact" && event.payload?.updated) artifactRenderKey = "";
+    if (event.event_type === "repo_write") {
+      scheduleRepoChangesRefresh(taskId);
+    }
+    if (event.event_type.startsWith("response_")) {
+      renderedSeq.add(event.seq);
+      return;
+    }
+    if (event.event_type === "thought_delta") {
+      // Timeline-only; do not dual-write the result pane.
+      return;
+    }
+    appendEvents([event]);
+  });
+  eventSource.addEventListener("status", (msg) => {
+    if (activeTaskId !== taskId || openVersion !== streamOpenVersion) return;
+    const data = JSON.parse(msg.data);
+    WorkspaceChat.update(data);
+    WorkspaceChat.state(data.status === "waiting_approval" ? "等待你的回复或批准，请在下方输入框操作" : (statusText[data.status] || data.status));
+    $("active-meta").textContent = `${agentLabel(meta?.agent || data.agent)} · ${statusText[data.status] || data.status}`;
+    if (data.error_message && !data.result) {
+      setResultText(data.error_message);
+      if (["failed", "timed_out"].includes(data.status)) switchDeliveryTab("result");
+    } else if (data.result) {
+      setResultText(data.result);
+    }
+    renderArtifacts(data.artifacts || []);
+    renderApproval(data.approvals || []);
+    updateActionButtons(data.status);
+    const local = tasks.find((t) => t.id === taskId);
+    if (local) local.status = data.status;
+    renderTaskRail();
+    renderProgress();
+  });
+  eventSource.addEventListener("done", () => {
+    if (activeTaskId !== taskId || openVersion !== streamOpenVersion) return;
+    closeStream();
+    loadTasks().catch(console.error);
+    refreshTaskRepoChanges(taskId).catch(() => {});
+    api(`/api/tasks/${encodeURIComponent(taskId)}`).then((data) => {
+      if (activeTaskId === taskId) WorkspaceChat.update(data);
+    }).catch(console.error);
+  });
+  eventSource.onopen = () => { $("connection-state").textContent = "服务在线"; };
+  eventSource.onerror = () => {
+    $("connection-state").textContent = "连接中断，正在重连";
+    WorkspaceChat.state("连接中断，正在恢复。已发送的消息会保留，请勿重复发送。");
+    clearTimeout(streamReconnectTimer);
+    streamReconnectTimer = setTimeout(() => {
+      if (activeTaskId !== taskId || openVersion !== streamOpenVersion) return;
+      if (eventSource && eventSource.readyState !== EventSource.CLOSED) return;
+      connectTaskStream(taskId, Math.max(0, ...renderedSeq, WorkspaceChat.lastEventSeq?.() || 0), meta);
+    }, 1500);
+  };
+  eventSource.addEventListener("stalled", () => {
+    if (activeTaskId !== taskId || openVersion !== streamOpenVersion) return;
+    closeStream();
+    WorkspaceChat.state("长时间未收到进展，正在尝试续流…");
+    clearTimeout(streamReconnectTimer);
+    streamReconnectTimer = setTimeout(() => {
+      if (activeTaskId !== taskId) return;
+      connectTaskStream(taskId, Math.max(0, ...renderedSeq, WorkspaceChat.lastEventSeq?.() || 0), meta);
+    }, 800);
+  });
+}
+
 async function openTask(taskId) {
-  if (activeTaskId !== taskId) {
+  if (activeTaskId && activeTaskId !== taskId) {
+    saveScrollPosition(activeTaskId);
     saveConversationDraft();
+  }
+  if (activeTaskId !== taskId) {
     $("chat-input").value = sessionStorage.getItem("aw_draft_" + taskId) || "";
   }
   const openVersion = ++taskOpenVersion;
+  streamOpenVersion = openVersion;
   activeTaskId = taskId;
   localStorage.setItem("aw_active_conversation", taskId);
   renderedSeq = new Set();
@@ -1244,8 +1434,7 @@ async function openTask(taskId) {
   setDeliveryEmpty(true);
   $("preview-download").hidden = true;
   $("preview-open").hidden = true;
-  $("hitl-box").hidden = true;
-  $("hitl-input").value = "";
+  if ($("hitl-box")) $("hitl-box").hidden = true;
   switchDeliveryTab("result");
   renderTaskRail();
   closeStream();
@@ -1253,6 +1442,7 @@ async function openTask(taskId) {
   const detail = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
   if (activeTaskId !== taskId || openVersion !== taskOpenVersion) return;
   WorkspaceChat.reset(detail);
+  restoreScrollPosition(taskId);
   $("chat-mode").value = detail.execution_mode || "auto";
   if ($("chat-repo")) {
     fillRepoSelect();
@@ -1270,6 +1460,7 @@ async function openTask(taskId) {
     setResultText(detail.result || (["completed"].includes(detail.status) ? "已完成" : "处理中…"));
   }
   appendEvents(detail.events || []);
+  (detail.events || []).forEach((e) => { if (typeof e.seq === "number") renderedSeq.add(e.seq); });
   renderArtifacts(detail.artifacts || []);
   renderApproval(detail.approvals || []);
   updateActionButtons(detail.status);
@@ -1280,73 +1471,7 @@ async function openTask(taskId) {
   }
 
   if (["completed", "failed", "cancelled", "timed_out"].includes(detail.status)) return;
-
-  const token = encodeURIComponent(getApiToken());
-  eventSource = new EventSource(
-    `/api/tasks/${encodeURIComponent(taskId)}/stream?access_token=${token}&after_seq=${Math.max(0, ...renderedSeq)}`
-  );
-  eventSource.addEventListener("timeline", (msg) => {
-    if (activeTaskId !== taskId || openVersion !== taskOpenVersion) return;
-    const event = JSON.parse(msg.data);
-    if (renderedSeq.has(event.seq)) return;
-    WorkspaceChat.event(event);
-    if (event.event_type === "artifact" && event.payload?.updated) artifactRenderKey = "";
-    if (event.event_type.startsWith("response_")) {
-      renderedSeq.add(event.seq);
-      return;
-    }
-    if (event.event_type === "thought_delta") {
-      const cur = $("final-result").textContent || "";
-      if (cur === "处理中…" || cur.startsWith("实时：")) {
-        const base = cur.startsWith("实时：") ? cur.slice(3) : "";
-        setResultText("实时：" + (base + (event.content || "")).slice(-4000));
-      }
-      return;
-    }
-    appendEvents([event]);
-    if (event.payload?.hitl && event.event_type === "approval") {
-      $("hitl-box").hidden = false;
-      $("hitl-question").textContent = event.content || "助手需要你的回复";
-    }
-  });
-  eventSource.addEventListener("status", (msg) => {
-    if (activeTaskId !== taskId || openVersion !== taskOpenVersion) return;
-    const data = JSON.parse(msg.data);
-    WorkspaceChat.update(data);
-    WorkspaceChat.state(data.status === "waiting_approval" ? "等待你的回复或批准，请在下方操作" : (statusText[data.status] || data.status));
-    $("active-meta").textContent = `${agentLabel(detail.agent)} · ${statusText[data.status] || data.status}`;
-    if (data.error_message && !data.result) {
-      setResultText(data.error_message);
-      if (["failed", "timed_out"].includes(data.status)) switchDeliveryTab("result");
-    } else if (data.result) {
-      setResultText(data.result);
-    }
-    renderArtifacts(data.artifacts || []);
-    renderApproval(data.approvals || []);
-    updateActionButtons(data.status);
-    const local = tasks.find((t) => t.id === taskId);
-    if (local) local.status = data.status;
-    renderTaskRail();
-    renderProgress();
-  });
-  eventSource.addEventListener("done", () => {
-    if (activeTaskId !== taskId || openVersion !== taskOpenVersion) return;
-    closeStream();
-    loadTasks().catch(console.error);
-    refreshTaskRepoChanges(taskId).catch(() => {});
-    api(`/api/tasks/${encodeURIComponent(taskId)}`).then(data => {
-      if (activeTaskId === taskId) WorkspaceChat.update(data);
-    }).catch(console.error);
-  });
-  eventSource.onopen = () => { $("connection-state").textContent = "服务在线"; };
-  eventSource.onerror = () => {
-    $("connection-state").textContent = "连接中断，正在重连";
-    WorkspaceChat.state("连接中断，正在恢复。已发送的消息会保留，请勿重复发送。");
-  };
-  eventSource.addEventListener("stalled", () => {
-    closeStream();
-    WorkspaceChat.state("长时间未收到进展，已断开等待。可刷新记录或停止任务。");
-  });
+  connectTaskStream(taskId, Math.max(0, ...renderedSeq), detail);
 }
 
 async function loadTasks() {
@@ -1377,7 +1502,11 @@ async function loadTasks() {
   if (activeTaskId && !eventSource) {
     const current = tasks.find((t) => t.id === activeTaskId);
     if (current && !["completed", "failed", "cancelled", "timed_out"].includes(current.status)) {
-      openTask(activeTaskId).catch(console.error);
+      connectTaskStream(
+        activeTaskId,
+        Math.max(0, ...renderedSeq, WorkspaceChat.lastEventSeq?.() || 0),
+        current
+      );
     }
   }
 }
@@ -2596,21 +2725,19 @@ $("tool-form").addEventListener("submit", async (event) => {
   }
 });
 
-$("hitl-send").addEventListener("click", async () => {
-  if (!activeTaskId) return;
-  const content = $("hitl-input").value.trim();
-  if (!content) return;
-  try {
-    await api(`/api/tasks/${activeTaskId}/messages`, {
-      method: "POST",
-      body: JSON.stringify({ content })
-    });
-    $("hitl-input").value = "";
-    $("hitl-box").hidden = true;
-  } catch (err) {
-    alert(err.message);
-  }
-});
+// hitl-box retired: HITL replies go through the main composer only.
+if ($("hitl-box")) $("hitl-box").hidden = true;
+if ($("hitl-send")) {
+  $("hitl-send").addEventListener("click", () => {
+    const text = ($("hitl-input")?.value || "").trim();
+    if (text && $("chat-input")) {
+      $("chat-input").value = text;
+      $("chat-input").dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    if ($("hitl-box")) $("hitl-box").hidden = true;
+    $("chat-composer")?.requestSubmit();
+  });
+}
 
 async function loadComments(taskId) {
   const list = $("comments-list");
@@ -4047,6 +4174,7 @@ $("session-panel").append(jumpLatest);
 $("chat-messages").addEventListener("scroll", () => {
   const box = $("chat-messages");
   jumpLatest.classList.toggle("hidden", box.scrollHeight-box.scrollTop-box.clientHeight < 100);
+  if (activeTaskId) saveScrollPosition(activeTaskId);
 });
 const sidebarMedia = matchMedia("(max-width:760px)");
 const sidebarBackdrop = document.createElement("button");
@@ -4224,30 +4352,41 @@ $("chat-composer").addEventListener("submit", async event => {
       const lines = sendText.split("\n");
       const title = lines[0].slice(0, 70);
       const description = lines.slice(1).join("\n").trim();
+      const repoId = ($("chat-repo")?.value || "") || null;
+      let agent = $("goal-agent").value;
+      const mode = $("chat-mode").value;
+      if (mode === "auto") {
+        try {
+          const suggested = await api(`/api/agents/suggest?text=${encodeURIComponent(sendText)}&repo_id=${encodeURIComponent(repoId || "")}`);
+          if (suggested?.agent) agent = suggested.agent;
+        } catch { /* keep manual agent */ }
+      }
       const task = await api("/api/tasks", {method:"POST", body:JSON.stringify({name:title,
-        description, execution_mode:$("chat-mode").value,
-        repo_id: ($("chat-repo")?.value || "") || null,
-        agent:$("goal-agent").value,
+        description, execution_mode: mode,
+        repo_id: repoId,
+        agent,
         image_urls, files})});
       openedId = task.id;
       clearPendingAttachments();
       $("chat-input").value = "";
       sessionStorage.removeItem("aw_draft_new");
-      $("hitl-box").hidden = true;
+      if ($("hitl-box")) $("hitl-box").hidden = true;
       await loadTasks();
       await openTask(openedId);
     } else {
       // Follow-up: keep the live stream; do not full-reset (that reordered bubbles).
       const sentAt = new Date().toISOString();
-      WorkspaceChat.appendUser({ content: shown, created_at: sentAt, attachments });
+      const localId = "local-user-" + Date.now();
+      WorkspaceChat.appendUser({ id: localId, content: shown, created_at: sentAt, attachments });
       clearPendingAttachments();
       $("chat-input").value = "";
       sessionStorage.removeItem("aw_draft_" + taskId);
-      $("hitl-box").hidden = true;
-      await api(`/api/tasks/${encodeURIComponent(taskId)}/messages`, {
+      if ($("hitl-box")) $("hitl-box").hidden = true;
+      const posted = await api(`/api/tasks/${encodeURIComponent(taskId)}/messages`, {
         method: "POST",
         body: JSON.stringify({ content: sendText, execution_mode: $("chat-mode").value, image_urls, files })
       });
+      if (posted?.id) WorkspaceChat.markServerUser?.(localId, posted.id);
       await loadTasks();
       if (activeTaskId === taskId) {
         const detail = await api(`/api/tasks/${encodeURIComponent(taskId)}`);
@@ -4257,7 +4396,7 @@ $("chat-composer").addEventListener("submit", async event => {
           $("active-meta").textContent = `${agentLabel(detail.agent)} · ${statusText[detail.status] || detail.status}`;
           updateActionButtons(detail.status);
           if (!eventSource && !["completed", "failed", "cancelled", "timed_out"].includes(detail.status)) {
-            openTask(taskId).catch(console.error);
+            connectTaskStream(taskId, Math.max(0, ...renderedSeq, WorkspaceChat.lastEventSeq?.() || 0), detail);
           }
         }
       }
@@ -4397,14 +4536,15 @@ $("chat-images")?.addEventListener("change", async () => {
       openOnboarding(false).catch(() => {});
     }
     setInterval(() => {
-      loadTasks().catch(() => {});
+      if (document.visibilityState !== "visible") return;
       refreshApprovalBadge().catch(() => {});
       const ops = $("view-ops");
       if (ops && !ops.classList.contains("hidden")) {
         loadDashboard().catch(() => {});
         loadAiMonitor().catch(() => {});
+        loadTasks().catch(() => {});
       }
-    }, 8000);
+    }, 30000);
   } catch (error) {
     $("connection-state").textContent = "服务离线或未授权";
     showLogin(true);

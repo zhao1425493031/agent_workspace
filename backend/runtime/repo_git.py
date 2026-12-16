@@ -78,3 +78,26 @@ async def changed_files(root: Path) -> list[dict[str, str]]:
             path = path.split(" -> ", 1)[-1]
         items.append({"status": status.strip(), "path": path})
     return items
+
+
+async def restore_path(root: Path, rel_path: str) -> tuple[bool, str]:
+    """Restore a single path from HEAD. Server-only; not exposed via agent shell."""
+    from backend.runtime.repo_workspace import safe_under_root
+
+    if not (root / ".git").exists():
+        return False, f"目录不是 git 仓库：{root}"
+    rel = (rel_path or "").strip().replace("\\", "/")
+    if not rel or rel.startswith("/") or ".." in rel.split("/"):
+        return False, "非法路径"
+    try:
+        safe_under_root(root, rel)
+    except ValueError as exc:
+        return False, str(exc)
+    code, text = await _run_git(root, "restore", "--source=HEAD", "--", rel, max_chars=4000)
+    if code not in {0}:
+        # Untracked files: remove after confirm path is under root.
+        code2, text2 = await _run_git(root, "clean", "-f", "--", rel, max_chars=4000)
+        if code2 == 0:
+            return True, f"已清理未跟踪文件：{rel}"
+        return False, (text or text2 or f"git restore 失败 exit={code}").strip()
+    return True, f"已回退到 HEAD：{rel}"

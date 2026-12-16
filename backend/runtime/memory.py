@@ -22,8 +22,21 @@ from backend.runtime.embeddings import (
 )
 
 
-async def record_from_task(task_id: str, title: str, result_text: str) -> str:
+async def record_from_task(task_id: str, title: str, result_text: str) -> str | None:
+    """Auto-record durable memory. Returns mem id or None when gated/skipped."""
     settings = get_settings()
+    async with session_scope() as session:
+        task = await session.get(Task, task_id)
+        if task is None:
+            return None
+        if task.status != "completed":
+            return None
+        created_by = task.created_by
+        mode = task.execution_mode or "auto"
+
+    if settings.memory_auto_task_only and mode == "chat":
+        return None
+
     artifacts = await list_artifact_names(task_id)
     body = (result_text or "").strip()
     if len(body) > settings.memory_summary_max_chars:
@@ -33,13 +46,34 @@ async def record_from_task(task_id: str, title: str, result_text: str) -> str:
         summary_parts.append(body)
     if artifacts:
         summary_parts.append("产物：" + "、".join(artifacts[:20]))
-    summary = "\n".join(summary_parts) or "(无摘要)"
+    summary = "\n".join(summary_parts) or ""
+    if len(summary.strip()) < int(settings.memory_auto_min_chars):
+        return None
+    if mode == "auto" and not artifacts and len(summary) < max(120, int(settings.memory_auto_min_chars) * 2):
+        # Short auto chats without files are usually not worth remembering.
+        if not any(k in f"{title}\n{summary}".lower() for k in ("记住", "偏好", "我的名字", "代号", "预算")):
+            return None
+
     tags = _extract_tags(f"{title}\n{summary}")
     emb = _embed_for_write(f"{title}\n{summary}")
+    # Near-duplicate skip against recent memories (looser than prompt inject threshold).
+    recent = await search(
+        f"{title}\n{summary}",
+        limit=5,
+        created_by=created_by,
+        admin=False,
+        min_score=0.05,
+        require_score=False,
+    )
+    threshold = float(settings.memory_auto_dedupe_threshold)
+    for hit in recent:
+        if float(hit.get("score") or 0) >= threshold:
+            return None
+        if (hit.get("title") or "") == (title or "")[:200] and (hit.get("summary") or "")[:200] == summary[:200]:
+            return None
+
     mem_id = str(uuid.uuid4())
     async with session_scope() as session:
-        task = await session.get(Task, task_id)
-        created_by = task.created_by if task is not None else None
         session.add(
             TaskMemory(
                 id=mem_id,
@@ -62,18 +96,59 @@ def _embed_for_write(text: str) -> list[float]:
     return embed_text(text)
 
 
+def should_inject_memory(query: str, *, mode: str = "task") -> bool:
+    """Skip inject for short acknowledgements / continuations with no retrieval value."""
+    blob = (query or "").strip()
+    if not blob:
+        return False
+    if len(blob) < 8:
+        return False
+    low = blob.lower()
+    skip = {
+        "继续",
+        "继续改",
+        "继续写",
+        "好的",
+        "好",
+        "嗯",
+        "ok",
+        "okay",
+        "yes",
+        "重试",
+        "再试一次",
+        "再来",
+        "谢谢",
+        "收到",
+    }
+    if low in skip or blob in skip:
+        return False
+    # Pure punctuation / very short follow-ups
+    if len(re.sub(r"[\s\W_]+", "", blob, flags=re.UNICODE)) < 4:
+        return False
+    if mode == "chat" and len(blob) < 12:
+        return False
+    return True
+
+
 async def search(
     query: str,
     *,
     limit: int | None = None,
     created_by: str | None = None,
     admin: bool = False,
+    min_score: float | None = None,
+    require_score: bool = True,
 ) -> list[dict]:
     settings = get_settings()
     lim = limit if limit is not None else settings.memory_inject_limit
     lim = max(0, min(int(lim), 20))
     if lim == 0:
         return []
+    threshold = (
+        float(settings.memory_inject_min_score)
+        if min_score is None
+        else float(min_score)
+    )
     scan = max(50, min(int(settings.memory_search_scan_limit), 5000))
     q_emb = embed_text(query or "")
     tokens = [t for t in re.split(r"[\s,，。；;]+", (query or "").strip()) if len(t) >= 2][:8]
@@ -97,10 +172,15 @@ async def search(
             blob = f"{row.title}\n{row.summary}\n{row.tags_json}".lower()
             lex = sum(1 for t in tokens if t.lower() in blob) * 0.05
             score = sim + lex
-            if score > 0.05 or not tokens:
+            if score >= threshold:
+                scored.append((score, row))
+            elif not require_score and (score > 0.05 or not tokens):
                 scored.append((score, row))
         scored.sort(key=lambda x: -x[0])
-        chosen = [r for _, r in scored[:lim]] if scored else rows[:lim]
+        if require_score:
+            chosen_pairs = scored[:lim]
+        else:
+            chosen_pairs = scored[:lim] if scored else [(0.0, r) for r in rows[:lim]]
         return [
             {
                 "id": r.id,
@@ -110,9 +190,9 @@ async def search(
                 "tags": _safe_tags(r.tags_json),
                 "created_at": r.created_at.isoformat() if r.created_at else "",
                 "created_by": r.created_by,
-                "score": next((s for s, x in scored if x.id == r.id), 0.0),
+                "score": float(s),
             }
-            for r in chosen
+            for s, r in chosen_pairs
         ]
 
 

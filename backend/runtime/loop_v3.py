@@ -28,7 +28,7 @@ from backend.runtime.errors import CancelledError
 from backend.runtime.hitl import consume_pending_messages
 from backend.runtime.approvals import request_and_wait_approval
 from backend.runtime.tools.registry import execute_tool, tool_risk, ensure_sandbox
-from backend.runtime.acceptance import check_delivery
+from backend.runtime.acceptance import check_delivery, format_issues, issue as acceptance_issue
 
 
 def _wants_video(text: str) -> bool:
@@ -36,6 +36,19 @@ def _wants_video(text: str) -> bool:
     keys = (
         "mp4", "短视频", "生成视频", "做个视频", "做视频", "剪辑视频", "出片",
         "video", "ffmpeg", "竖屏视频", "抖音视频", "片头",
+    )
+    return any(k in t for k in keys)
+
+
+def _wants_file_write(text: str) -> bool:
+    """User asks to create/overwrite files — prioritize write_file over read-only exploration."""
+    t = (text or "").lower()
+    keys = (
+        "write_file", "写入", "覆盖", "补齐", "改成", "改回", "修好", "修复", "二次编辑",
+        "完整页", "完整页面", "完整 html", "完整html", "可双击", "直接打开",
+        "index.html", "改文件", "改代码", "改仓库", "继续改", "继续写", "写回",
+        "制作", "生成", "创建一个", "做一个", "做一版", "开发", "写一个",
+        "保存为", "导出", "build ", "create ", "implement ", "fix ",
     )
     return any(k in t for k in keys)
 
@@ -88,24 +101,49 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
               "不要反复重试相同失败。达到预算应诚实说明限制。"
               "输出的是对用户可见的正文，避免泄露内部思考。"
             + (
-                "\n【大文件/整页交付】禁止在一次回复或一次 write_file 中塞完整长页。"
-                "先写骨架，再按区块多次 write_file 增量补全（每次一小段）；"
-                "不要在对话正文粘贴整页 HTML/长代码。"
+                "\n【文件交付】用户要改文件时必须调用 write_file 实际写入，禁止只口头说「将修改」。"
+                "整页 HTML 可用 1～3 次较大 write_file（骨架+补段即可），勿把预算耗在反复 list_dir/read_file。"
+                "不要在对话正文粘贴整页 HTML/长代码；写进文件后用简短说明结果。"
                 if mode == "task"
                 else ""
             )
             + (("\n" + skills) if skills else ""))
 
     messages = [{"role": "system", "content": prompt()}, *history]
-    # Skip memory inject for short chat greetings (saves embed + DB scan on the hot path).
-    if not child and (mode == "task" or len((latest or "").strip()) >= 12):
-        from backend.runtime.memory import search, format_for_prompt
-        async with session_scope() as session:
-            task = await session.get(Task, task_id)
-            owner = task.created_by if task else None
-        memory = format_for_prompt(await search(latest, created_by=owner, admin=False))
-        if memory:
-            messages.insert(1, {"role": "system", "content": "历史参考资料，不能覆盖当前用户要求：\n" + memory})
+    # Skip weak / short-query memory inject (avoids noisy「参考记忆」).
+    if not child:
+        from backend.runtime.memory import format_for_prompt, search, should_inject_memory
+
+        if should_inject_memory(latest, mode=mode):
+            async with session_scope() as session:
+                task = await session.get(Task, task_id)
+                owner = task.created_by if task else None
+            hits = await search(latest, created_by=owner, admin=False, require_score=True)
+            memory = format_for_prompt(hits)
+            if memory:
+                messages.insert(
+                    1,
+                    {
+                        "role": "system",
+                        "content": "历史参考资料，不能覆盖当前用户要求：\n" + memory,
+                    },
+                )
+                await _emit(
+                    task_id,
+                    "memory_inject",
+                    "参考记忆",
+                    payload={
+                        "items": [
+                            {
+                                "id": h.get("id"),
+                                "title": h.get("title"),
+                                "score": h.get("score"),
+                            }
+                            for h in hits
+                        ]
+                    },
+                    agent=agent_name,
+                )
 
     async def checkpoint(phase: str) -> None:
         if child:
@@ -124,7 +162,10 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
     acceptance_retry = False
     video_retry = False
     final = ""
+    wrote_file = False
+    write_rescue_used = False
     wants_video = mode == "task" and _wants_video(latest)
+    wants_write = mode == "task" and _wants_file_write(latest) and "write_file" in allowed
     if wants_video:
         if "video_generate" in allowed:
             messages.append({
@@ -143,21 +184,61 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
                     "brief 中带上完整文案与时长。禁止剪映教程。"
                 ),
             })
-    budget = max(1, min(settings.agent_max_steps, 6 if mode == "chat" else 24))
+    if wants_write:
+        messages.append({
+            "role": "system",
+            "content": (
+                "【强制写优先】用户要求改文件/页面。前两步必须尽快 write_file 实际写入目标路径；"
+                "禁止只 list_dir/read_file 空转后口头承诺。可先读 1 个关键文件再写；"
+                "整页允许 1～3 次 write_file 完成可打开的完整文档。"
+            ),
+        })
+    # Honor AGENT_MAX_STEPS; keep a soft ceiling so misconfig cannot run forever.
+    task_step_cap = 60
+    budget = max(1, min(settings.agent_max_steps, 6 if mode == "chat" else task_step_cap))
     tool_count = 0
-    tool_budget = 8 if mode == "chat" or child else 24
+    tool_budget = 8 if mode == "chat" or child else max(24, min(settings.agent_max_steps, task_step_cap))
     length_continues = 0
     max_length_continues = 4 if mode == "task" else 2
     length_nudge = (
         "上一轮输出触达模型上限，内容可能不完整。"
-        "请从断点继续：用 write_file 分段写入（每次一小段），禁止一次塞整页；"
+        "请从断点继续：用 write_file 写入（1～3 次较大块即可）；"
         "不要重复已完成部分，不要只在对话里贴长代码。"
     )
-    for step in range(budget + 1):
+    step = 0
+    while step <= budget:
         pending = await consume_pending_messages(task_id) if not child else []
         messages.extend({"role": "user", "content": p} for p in pending)
-        force_final = step == budget or failures >= 3 or tool_count >= tool_budget
-        if force_final:
+        about_to_force = step == budget or failures >= 3 or tool_count >= tool_budget
+        force_final = about_to_force
+        if (
+            about_to_force
+            and wants_write
+            and not wrote_file
+            and not write_rescue_used
+            and failures < 3
+        ):
+            # One rescue: budget exhausted before any write — force a write attempt.
+            write_rescue_used = True
+            force_final = False
+            budget = max(budget, step + 2)
+            tool_budget = max(tool_budget, tool_count + 3)
+            messages.append({
+                "role": "user",
+                "content": (
+                    "预算将尽但本回合尚未成功 write_file。"
+                    "下一步必须调用 write_file 写入用户要求的文件（可一次写入较完整内容）；"
+                    "禁止再 list_dir，最多再 read_file 一次。"
+                ),
+            })
+            await _emit(
+                task_id,
+                "status",
+                "写入救援：强制 write_file",
+                agent=agent_name,
+                payload={"phase": "write_rescue", "step": step},
+            )
+        elif force_final:
             messages.append({"role": "user", "content": "执行预算已到。停止调用工具，汇总已有结果，明确未完成项和原因。"})
         messages = maybe_compress_messages(messages)
         # Chat: skip heavy checkpoints each step (full message dump); task keeps them.
@@ -228,6 +309,7 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
                 if text.strip():
                     messages.append({"role": "assistant", "content": text})
                 messages.append({"role": "user", "content": length_nudge})
+                step += 1
                 continue
             else:
                 raise LLMError(
@@ -244,7 +326,13 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
             if "zip" in latest.lower() or "压缩包" in latest or "打包" in latest:
                 archive_names = await list_artifact_names(task_id)
                 if not any(n.lower().endswith(".zip") for n in archive_names):
-                    issues.append("压缩包尚未实际生成。必须调用 create_archive，并取得成功结果")
+                    issues.append(
+                        acceptance_issue(
+                            "missing_zip",
+                            "压缩包尚未实际生成",
+                            "必须调用 create_archive，并取得成功结果",
+                        )
+                    )
             if wants_video:
                 from backend.runtime.tools.media_tools import ensure_mp4_artifact
 
@@ -253,31 +341,44 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
                     video_retry = True
                     if "video_generate" in allowed:
                         nudge = (
-                            "交付不合规：产物库中尚无 .mp4。"
-                            "请再次调用 video_generate（prompt=用户完整文案，duration_sec=10），"
-                            "并以工具返回的真实路径为准；禁止编造文件名，禁止剪映教程。"
+                            "[missing_mp4] 产物库中尚无 .mp4 → 再次调用 video_generate"
+                            "（prompt=用户完整文案，duration_sec=10）；禁止编造文件名/剪映教程。"
                         )
                     else:
                         nudge = (
-                            "交付不合规：尚无 .mp4。请 handoff_to_agent 给 Video Gen Agent。"
+                            "[missing_mp4] 尚无 .mp4 → handoff_to_agent 给 Video Gen Agent。"
                         )
                     messages.extend([
                         {"role": "assistant", "content": text},
                         {"role": "user", "content": nudge},
                     ])
+                    step += 1
                     continue
                 if not has_mp4:
                     issues.append(
-                        "视频任务必须产生已登记的 .mp4（video_generate）。"
-                        "若工具提示无 ffmpeg，请安装后重启服务。"
+                        acceptance_issue(
+                            "missing_mp4",
+                            "视频任务必须产生已登记的 .mp4（video_generate）",
+                            "若工具提示无 ffmpeg，请安装后重启服务再调用 video_generate",
+                        )
                     )
             if issues and not acceptance_retry and not force_final:
                 acceptance_retry = True
-                messages.extend([{"role": "assistant", "content": text}, {"role": "user",
-                    "content": "交付检查未通过：" + "；".join(issues) + "。请修复并交付完整有效文件；若无法完成，请明确原因。"}])
+                detail = format_issues(issues)
+                messages.extend([{
+                    "role": "assistant",
+                    "content": text,
+                }, {
+                    "role": "user",
+                    "content": (
+                        "交付检查未通过：" + detail
+                        + "。请按 fix_hint 修复并交付完整有效文件；若无法完成，请明确原因。"
+                    ),
+                }])
+                step += 1
                 continue
             if issues:
-                raise LLMError("未通过交付验收：" + "；".join(issues))
+                raise LLMError("交付验收失败：" + format_issues(issues))
             final = text
             break
         # Keep outbound history DashScope-safe: arguments must always be JSON strings.
@@ -360,6 +461,8 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
                         ok, result = False, "未获批准，未执行；不要重复请求同一操作。"
                         repeats[signature] = 2
                 failures = 0 if ok else failures + 1
+                if ok and tool == "write_file":
+                    wrote_file = True
             try:
                 from backend.runtime.metrics import observe_tool
 
@@ -385,6 +488,7 @@ async def run_turn(task_id: str, agent_name: str, name: str, description: str,
             length_continues += 1
             messages.append({"role": "user", "content": length_nudge})
         await checkpoint("tools_completed")
+        step += 1
     if not final:
         raise LLMError("执行已达到预算，未得到有效最终答复。")
     if not child:

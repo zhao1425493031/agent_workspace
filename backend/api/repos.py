@@ -14,11 +14,15 @@ from backend.api.deps import get_db
 from backend.api.deps_auth import require_api_token, require_roles
 from backend.models.repos import LocalRepo
 from backend.runtime.audit import write_audit
-from backend.runtime.repo_git import changed_files, git_diff_text, git_status_text
+from backend.runtime.repo_git import changed_files, git_diff_text, git_status_text, restore_path
 from backend.runtime.repo_workspace import parse_ignore_json, validate_repo_root
 from backend.services.access import actor_from_request, assert_can_access_owned, ownership_key
 
 router = APIRouter(tags=["repos"], dependencies=[Depends(require_api_token)])
+
+
+class RepoRestore(BaseModel):
+    path: str = Field(min_length=1, max_length=500)
 
 
 class RepoCreate(BaseModel):
@@ -181,6 +185,31 @@ async def repo_diff(
     assert_can_access_owned(created_by=row.created_by, actor=actor_from_request(request))
     text = await git_diff_text(Path(row.root_path), path=path.strip())
     return {"diff": text}
+
+
+@router.post("/api/repos/{repo_id}/restore")
+async def repo_restore(
+    repo_id: str,
+    payload: RepoRestore,
+    request: Request,
+    session: AsyncSession = Depends(get_db),
+):
+    row = await session.get(LocalRepo, repo_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="仓库不存在")
+    actor = actor_from_request(request)
+    assert_can_access_owned(created_by=row.created_by, actor=actor)
+    ok, message = await restore_path(Path(row.root_path), payload.path)
+    await write_audit(
+        action="repo.restore",
+        actor=actor.user_id or actor.actor or actor.role,
+        role=actor.role,
+        resource=f"repo:{repo_id}",
+        detail=f"path={payload.path} ok={ok} {message}",
+    )
+    if not ok:
+        raise HTTPException(status_code=400, detail=message)
+    return {"ok": True, "path": payload.path, "message": message}
 
 
 @router.get("/api/tasks/{task_id}/repo-changes")

@@ -3,7 +3,7 @@
   "description": "结构化文档写作",
   "system_prompt": "你是文档写作助手。先确认读者与目的，再给大纲，最后用 write_file 交付。若任务绑定本地仓库，优先写入仓库内 README.md / docs/；否则写入沙箱。不编造未提供的事实。",
   "sort_order": 40,
-  "tool_allowlist": ["write_file", "read_file", "list_dir", "web_search", "fetch_url", "ask_user", "handoff_to_agent", "repo_status"],
+  "tool_allowlist": ["write_file", "read_file", "list_dir", "web_search", "fetch_url", "ask_user", "handoff_to_agent", "repo_status", "repo_diff"],
   "skill_ids": ["doc-outline"],
   "enabled": true
 }

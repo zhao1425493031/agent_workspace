@@ -96,6 +96,11 @@ class Settings(BaseSettings):
     memory_summary_max_chars: int = 2000
     # How many recent memories to score in-process (personal use; no pgvector needed)
     memory_search_scan_limit: int = 500
+    # Drop weak hash-embedding hits from prompt inject (UI + system prompt)
+    memory_inject_min_score: float = 0.35
+    memory_auto_min_chars: int = 80
+    memory_auto_dedupe_threshold: float = 0.92
+    memory_auto_task_only: bool = True
     # When openai_compatible fails at write time, still store local hash (runtime-safe)
     embedding_strict_write: bool = False
     # Local repo workspace: allow `git push` (default off)
